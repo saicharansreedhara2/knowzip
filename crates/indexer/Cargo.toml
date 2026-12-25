@@ -1,0 +1,23 @@
+[package]
+name = "knowzip-indexer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+hex = "0.4.3"
+knowzip-archive = { version = "0.1.0", path = "../archive" }
+knowzip-extractor = { version = "0.1.0", path = "../extractor" }
+knowzip-knowledge = { version = "0.1.0", path = "../knowledge" }
+knowzip-verifier = { version = "0.1.0", path = "../verifier" }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+tempfile = "3.27.0"
+thiserror = "2.0.24"
+walkdir = "3.1.1"
+
+[dev-dependencies]
+knowzip-inference = { path = "../inference" }
+knowzip-knowledge = { path = "../knowledge" }
+knowzip-retrieval = { path = "../retrieval" }
+serde_json = "1.0.157"

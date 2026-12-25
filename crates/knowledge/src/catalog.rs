@@ -1,0 +1,195 @@
+use std::path::Path;
+
+use rusqlite::{params, Connection, OpenFlags};
+use tempfile::NamedTempFile;
+
+use crate::{Chunk, Location, INDEX_VERSION};
+
+#[derive(Debug, thiserror::Error)]
+pub enum CatalogError {
+    #[error("catalog database error: {0}")]
+    Sql(#[from] rusqlite::Error),
+    #[error("catalog I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("archive error: {0}")]
+    Archive(#[from] knowzip_archive::Error),
+    #[error("catalog index version {found} is not supported (expected {expected})")]
+    IndexVersion { found: u32, expected: u32 },
+    #[error("catalog is malformed: {0}")]
+    Malformed(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct FileRecord<'a> {
+    pub path: &'a str,
+    pub sha256: &'a str,
+    pub size: u64,
+    pub kind: &'a str,
+    /// "indexed", "unsupported", or "failed"
+    pub status: &'a str,
+    pub detail: Option<&'a str>,
+}
+
+/// SQLite catalog: files, chunks, and an FTS5 index over chunk text.
+pub struct Catalog {
+    conn: Connection,
+    _tmp: Option<NamedTempFile>,
+}
+
+const SCHEMA: &str = "
+CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE files(
+  id INTEGER PRIMARY KEY, path TEXT UNIQUE NOT NULL, sha256 TEXT NOT NULL,
+  size INTEGER NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL, detail TEXT);
+CREATE TABLE chunks(
+  id INTEGER PRIMARY KEY, file_id INTEGER NOT NULL REFERENCES files(id),
+  ordinal INTEGER NOT NULL, location TEXT NOT NULL, heading TEXT,
+  text TEXT NOT NULL, hash TEXT NOT NULL,
+  byte_start INTEGER NOT NULL, byte_end INTEGER NOT NULL);
+CREATE INDEX chunks_file ON chunks(file_id, ordinal);
+CREATE VIRTUAL TABLE chunks_fts USING fts5(
+  text, heading, content='chunks', content_rowid='id',
+  tokenize='unicode61 remove_diacritics 2');
+";
+
+impl Catalog {
+    /// Create a new catalog file (must not already hold a database).
+    pub fn create(path: &Path) -> Result<Self, CatalogError> {
+        let conn = Connection::open(path)?;
+        conn.execute_batch(SCHEMA)?;
+        conn.execute(
+            "INSERT INTO meta VALUES('index_version', ?1)",
+            [INDEX_VERSION.to_string()],
+        )?;
+        Ok(Self { conn, _tmp: None })
+    }
+
+    /// Open an existing catalog read-only and check its index version.
+    pub fn open(path: &Path) -> Result<Self, CatalogError> {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        Self::check_version(&conn)?;
+        Ok(Self { conn, _tmp: None })
+    }
+
+    /// Extract the catalog from a KnowZIP archive into a temp file and open it.
+    pub fn open_from_archive(
+        archive: &Path,
+        limits: &knowzip_archive::Limits,
+    ) -> Result<Self, CatalogError> {
+        let bytes = knowzip_archive::read_entry(archive, crate::CATALOG_PATH, limits)?;
+        let tmp = NamedTempFile::new()?;
+        std::fs::write(tmp.path(), bytes)?;
+        let conn = Connection::open_with_flags(tmp.path(), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        Self::check_version(&conn)?;
+        Ok(Self { conn, _tmp: Some(tmp) })
+    }
+
+    fn check_version(conn: &Connection) -> Result<(), CatalogError> {
+        let v: String = conn
+            .query_row("SELECT value FROM meta WHERE key='index_version'", [], |r| r.get(0))
+            .map_err(|e| CatalogError::Malformed(e.to_string()))?;
+        let found: u32 = v.parse().map_err(|_| CatalogError::Malformed("index_version".into()))?;
+        if found != INDEX_VERSION {
+            return Err(CatalogError::IndexVersion { found, expected: INDEX_VERSION });
+        }
+        Ok(())
+    }
+
+    pub fn connection(&self) -> &Connection {
+        &self.conn
+    }
+
+    pub fn begin(&self) -> Result<(), CatalogError> {
+        self.conn.execute_batch("BEGIN")?;
+        Ok(())
+    }
+
+    pub fn insert_file(&self, f: &FileRecord) -> Result<i64, CatalogError> {
+        self.conn.execute(
+            "INSERT INTO files(path, sha256, size, kind, status, detail) VALUES(?1,?2,?3,?4,?5,?6)",
+            params![f.path, f.sha256, f.size as i64, f.kind, f.status, f.detail],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_chunk(
+        &self,
+        file_id: i64,
+        ordinal: u32,
+        location: &Location,
+        heading: Option<&str>,
+        text: &str,
+        hash: &str,
+        byte_start: u64,
+        byte_end: u64,
+    ) -> Result<i64, CatalogError> {
+        let loc = serde_json::to_string(location).expect("location serializes");
+        self.conn.execute(
+            "INSERT INTO chunks(file_id, ordinal, location, heading, text, hash, byte_start, byte_end)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![file_id, ordinal, loc, heading, text, hash, byte_start as i64, byte_end as i64],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Commit, rebuild the FTS index, and compact so the file can be shipped.
+    pub fn finish(&self) -> Result<(), CatalogError> {
+        self.conn.execute_batch("COMMIT")?;
+        self.conn.execute_batch(
+            "INSERT INTO chunks_fts(chunks_fts) VALUES('rebuild');
+             INSERT INTO chunks_fts(chunks_fts) VALUES('optimize');
+             VACUUM;",
+        )?;
+        Ok(())
+    }
+
+    pub fn chunk_count(&self) -> Result<usize, CatalogError> {
+        Ok(self.conn.query_row("SELECT COUNT(*) FROM chunks", [], |r| r.get::<_, i64>(0))? as usize)
+    }
+
+    /// Chunks of the same file within `radius` positions of `id` (inclusive,
+    /// in document order). Used to expand a hit with its surrounding text.
+    pub fn neighbors(&self, id: i64, radius: u32) -> Result<Vec<Chunk>, CatalogError> {
+        let mut st = self.conn.prepare(
+            "SELECT c.id, f.path, c.location, c.heading, c.text, c.hash, c.byte_start, c.byte_end
+             FROM chunks c JOIN files f ON f.id = c.file_id
+             WHERE c.file_id = (SELECT file_id FROM chunks WHERE id = ?1)
+               AND c.ordinal BETWEEN (SELECT ordinal FROM chunks WHERE id = ?1) - ?2
+                                 AND (SELECT ordinal FROM chunks WHERE id = ?1) + ?2
+             ORDER BY c.ordinal",
+        )?;
+        let mut rows = st.query(params![id, radius])?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next()? {
+            out.push(row_to_chunk(r)?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_chunk(&self, id: i64) -> Result<Option<Chunk>, CatalogError> {
+        let mut st = self.conn.prepare(
+            "SELECT c.id, f.path, c.location, c.heading, c.text, c.hash, c.byte_start, c.byte_end
+             FROM chunks c JOIN files f ON f.id = c.file_id WHERE c.id = ?1",
+        )?;
+        let mut rows = st.query([id])?;
+        match rows.next()? {
+            Some(r) => Ok(Some(row_to_chunk(r)?)),
+            None => Ok(None),
+        }
+    }
+}
+
+pub fn row_to_chunk(r: &rusqlite::Row<'_>) -> Result<Chunk, CatalogError> {
+    let loc: String = r.get(2)?;
+    Ok(Chunk {
+        id: r.get(0)?,
+        path: r.get(1)?,
+        location: serde_json::from_str(&loc).map_err(|e| CatalogError::Malformed(e.to_string()))?,
+        heading: r.get(3)?,
+        text: r.get(4)?,
+        hash: r.get(5)?,
+        byte_start: r.get::<_, i64>(6)? as u64,
+        byte_end: r.get::<_, i64>(7)? as u64,
+    })
+}

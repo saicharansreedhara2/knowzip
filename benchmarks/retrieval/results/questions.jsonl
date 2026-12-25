@@ -1,0 +1,106 @@
+{"anchor":"Aurora X1","answer":"8 hours","file":"products.md","id":1,"kind":"paraphrase","question":"How long can the Aurora X1 operate before it needs charging?"}
+{"anchor":"Borealis X2","answer":"1.3 kg","file":"products.md","id":2,"kind":"numeric","question":"How heavy is the Borealis X2?"}
+{"anchor":"Cobalt X3","answer":"24 months","file":"products.md","id":3,"kind":"keyword","question":"Cobalt X3 warranty months"}
+{"anchor":"Dynamo X4","answer":"29 hours","file":"products.md","id":4,"kind":"paraphrase","question":"How long can the Dynamo X4 operate before it needs charging?"}
+{"anchor":"Ember X5","answer":"1.3 kg","file":"products.md","id":5,"kind":"numeric","question":"How heavy is the Ember X5?"}
+{"anchor":"Falcon X6","answer":"18 months","file":"products.md","id":6,"kind":"keyword","question":"Falcon X6 warranty months"}
+{"anchor":"Glacier X7","answer":"27 hours","file":"products.md","id":7,"kind":"paraphrase","question":"How long can the Glacier X7 operate before it needs charging?"}
+{"anchor":"Harbor X8","answer":"1.3 kg","file":"products.md","id":8,"kind":"numeric","question":"How heavy is the Harbor X8?"}
+{"anchor":"Ion X9","answer":"12 months","file":"products.md","id":9,"kind":"keyword","question":"Ion X9 warranty months"}
+{"anchor":"Juniper X10","answer":"25 hours","file":"products.md","id":10,"kind":"paraphrase","question":"How long can the Juniper X10 operate before it needs charging?"}
+{"anchor":"Kestrel X11","answer":"1.3 kg","file":"products.md","id":11,"kind":"numeric","question":"How heavy is the Kestrel X11?"}
+{"anchor":"Lumen X12","answer":"30 months","file":"products.md","id":12,"kind":"keyword","question":"Lumen X12 warranty months"}
+{"anchor":null,"answer":"16 weeks","file":"hr-policy.docx","id":13,"kind":"paraphrase","question":"How many weeks off do new parents get?"}
+{"anchor":null,"answer":"450 dollars","file":"hr-policy.docx","id":14,"kind":"paraphrase","question":"How much money can I claim for setting up a desk at home?"}
+{"anchor":null,"answer":"60 days","file":"hr-policy.docx","id":15,"kind":"numeric","question":"How long must I give before resigning?"}
+{"anchor":null,"answer":"90 days","file":"hr-policy.docx","id":16,"kind":"paraphrase","question":"How often do I have to change my login secret?"}
+{"anchor":null,"answer":"36 months","file":"hr-policy.docx","id":17,"kind":"keyword","question":"laptop refresh months"}
+{"anchor":null,"answer":"55 dollars","file":"hr-policy.docx","id":18,"kind":"paraphrase","question":"What are the daily food allowances on business trips?"}
+{"anchor":"Principal","answer":"18 percent","file":"hr-policy.docx","id":19,"kind":"numeric","question":"What bonus does a Principal receive?"}
+{"anchor":null,"answer":"6 hours","file":"hr-policy.docx","id":20,"kind":"paraphrase","question":"When am I required to book the cheapest seat on a plane?"}
+{"anchor":null,"answer":"27 days","file":"hr-policy.docx","id":21,"kind":"cross-lingual","question":"Wie viele Tage Urlaub gibt es pro Jahr?"}
+{"anchor":null,"answer":"16 weeks","file":"hr-policy.docx","id":22,"kind":"cross-lingual","question":"Combien de semaines de congé parental ?"}
+{"anchor":null,"answer":"3 days","file":"hr-policy.docx","id":23,"kind":"cross-lingual","question":"¿Cuántos días de trabajo remoto se permiten por semana?"}
+{"anchor":null,"answer":"10 days","file":"hr-policy.docx","id":24,"kind":"cross-lingual","question":"Quanti giorni di malattia sono pagati per intero?"}
+{"anchor":"Nordics","answer":"139000","file":"sales-2025.xlsx","id":25,"kind":"numeric","question":"What did Nordics bring in during the first quarter?"}
+{"anchor":"Iberia","answer":"169000","file":"sales-2025.xlsx","id":26,"kind":"keyword","question":"Iberia Q4 revenue"}
+{"anchor":"DACH","answer":"157000","file":"sales-2025.xlsx","id":27,"kind":"numeric","question":"What did DACH bring in during the third quarter?"}
+{"anchor":"Benelux","answer":"145000","file":"sales-2025.xlsx","id":28,"kind":"keyword","question":"Benelux Q2 revenue"}
+{"anchor":"Baltics","answer":"133000","file":"sales-2025.xlsx","id":29,"kind":"numeric","question":"What did Baltics bring in during the first quarter?"}
+{"anchor":"Alps","answer":"163000","file":"sales-2025.xlsx","id":30,"kind":"keyword","question":"Alps Q4 revenue"}
+{"anchor":"Balkans","answer":"151000","file":"sales-2025.xlsx","id":31,"kind":"numeric","question":"What did Balkans bring in during the third quarter?"}
+{"anchor":"Maghreb","answer":"139000","file":"sales-2025.xlsx","id":32,"kind":"keyword","question":"Maghreb Q2 revenue"}
+{"anchor":"Harbor Capital","answer":"Bergen","file":"customers.csv","id":33,"kind":"paraphrase","question":"In which town is Harbor Capital based?"}
+{"anchor":"Quill Foods","answer":"103000","file":"customers.csv","id":34,"kind":"numeric","question":"How much is the contract with Quill Foods worth?"}
+{"anchor":"Bramble Logistics","answer":"August","file":"customers.csv","id":35,"kind":"paraphrase","question":"When does the agreement with Bramble Logistics need to be renewed?"}
+{"anchor":"Bramble Media","answer":"Cork","file":"customers.csv","id":36,"kind":"paraphrase","question":"In which town is Bramble Media based?"}
+{"anchor":"Tidewater Capital","answer":"92000","file":"customers.csv","id":37,"kind":"numeric","question":"How much is the contract with Tidewater Capital worth?"}
+{"anchor":"Ironbark Foods","answer":"March","file":"customers.csv","id":38,"kind":"paraphrase","question":"When does the agreement with Ironbark Foods need to be renewed?"}
+{"anchor":"Saffron Analytics","answer":"Leipzig","file":"customers.csv","id":39,"kind":"paraphrase","question":"In which town is Saffron Analytics based?"}
+{"anchor":"Saffron Media","answer":"81000","file":"customers.csv","id":40,"kind":"numeric","question":"How much is the contract with Saffron Media worth?"}
+{"anchor":"Copperleaf Logistics","answer":"December","file":"customers.csv","id":41,"kind":"paraphrase","question":"When does the agreement with Copperleaf Logistics need to be renewed?"}
+{"anchor":"Copperleaf Media","answer":"Plovdiv","file":"customers.csv","id":42,"kind":"paraphrase","question":"In which town is Copperleaf Media based?"}
+{"anchor":"Starling Foods","answer":"73000","file":"customers.csv","id":43,"kind":"numeric","question":"How much is the contract with Starling Foods worth?"}
+{"anchor":"Starling Media","answer":"April","file":"customers.csv","id":44,"kind":"paraphrase","question":"When does the agreement with Starling Media need to be renewed?"}
+{"anchor":"Project Tern","answer":"Priya Raman","file":"roadmap.pptx","id":45,"kind":"paraphrase","question":"Who is in charge of Project Tern?"}
+{"anchor":"Project Tern","answer":"14 March 2026","file":"roadmap.pptx","id":46,"kind":"numeric","question":"When does Project Tern go live?"}
+{"anchor":"Project Osprey","answer":"Jonas Berg","file":"roadmap.pptx","id":47,"kind":"paraphrase","question":"Who is in charge of Project Osprey?"}
+{"anchor":"Project Osprey","answer":"910 thousand dollars","file":"roadmap.pptx","id":48,"kind":"numeric","question":"How much money is set aside for Project Osprey?"}
+{"anchor":"Project Heron","answer":"Amara Okafor","file":"roadmap.pptx","id":49,"kind":"paraphrase","question":"Who is in charge of Project Heron?"}
+{"anchor":"Project Heron","answer":"19 September 2026","file":"roadmap.pptx","id":50,"kind":"numeric","question":"When does Project Heron go live?"}
+{"anchor":"Project Plover","answer":"Diego Alvarez","file":"roadmap.pptx","id":51,"kind":"paraphrase","question":"Who is in charge of Project Plover?"}
+{"anchor":"Project Plover","answer":"1.7 million dollars","file":"roadmap.pptx","id":52,"kind":"numeric","question":"How much money is set aside for Project Plover?"}
+{"anchor":"Project Curlew","answer":"Mei Tanaka","file":"roadmap.pptx","id":53,"kind":"paraphrase","question":"Who is in charge of Project Curlew?"}
+{"anchor":"Project Curlew","answer":"8 January 2027","file":"roadmap.pptx","id":54,"kind":"numeric","question":"When does Project Curlew go live?"}
+{"anchor":null,"answer":"47 minutes","file":"incident-report.pdf","id":55,"kind":"numeric","question":"How long was the payments service down?"}
+{"anchor":null,"answer":"12400","file":"incident-report.pdf","id":56,"kind":"numeric","question":"How many purchases did not go through?"}
+{"anchor":null,"answer":"expired TLS certificate","file":"incident-report.pdf","id":57,"kind":"paraphrase","question":"Why did the outage happen?"}
+{"anchor":null,"answer":"misrouted alert","file":"incident-report.pdf","id":58,"kind":"paraphrase","question":"Why was the problem noticed so late?"}
+{"anchor":null,"answer":"Marta Kowalski","file":"incident-report.pdf","id":59,"kind":"paraphrase","question":"Who is responsible for preventing a repeat?"}
+{"anchor":null,"answer":"28 February 2025","file":"incident-report.pdf","id":60,"kind":"numeric","question":"What is the deadline for the remediation?"}
+{"anchor":null,"answer":"14:20 UTC","file":"incident-report.pdf","id":61,"kind":"keyword","question":"status page notification time"}
+{"anchor":null,"answer":"22 minutes","file":"incident-report.pdf","id":62,"kind":"cross-lingual","question":"¿Cuánto tardó en detectarse la incidencia?"}
+{"anchor":null,"answer":"requests_per_minute: 600","file":"api-config.json","id":63,"kind":"paraphrase","question":"How many calls per minute are allowed?"}
+{"anchor":null,"answer":"connect_ms: 2500","file":"api-config.json","id":64,"kind":"paraphrase","question":"How long do we wait to establish a connection?"}
+{"anchor":null,"answer":"max_attempts: 5","file":"api-config.json","id":65,"kind":"numeric","question":"How many times is a failed request retried?"}
+{"anchor":null,"answer":"retention_days: 365","file":"api-config.json","id":66,"kind":"keyword","question":"storage retention_days"}
+{"anchor":null,"answer":"encryption: aes-256","file":"api-config.json","id":67,"kind":"paraphrase","question":"Which cipher protects stored orders?"}
+{"anchor":null,"answer":"max_cart_items: 75","file":"api-config.json","id":68,"kind":"paraphrase","question":"What is the maximum number of items in a basket?"}
+{"anchor":null,"answer":"bucket: zd-orders-eu","file":"api-config.json","id":69,"kind":"keyword","question":"bucket name"}
+{"anchor":null,"answer":"read_ms: 15000","file":"api-config.json","id":70,"kind":"numeric","question":"How long can the server take to respond before giving up?"}
+{"anchor":null,"answer":"security desk on floor 2","file":"faq.html","id":71,"kind":"paraphrase","question":"My building pass is gone, what should I do?"}
+{"anchor":null,"answer":"behind building C","file":"faq.html","id":72,"kind":"paraphrase","question":"Where do I leave my bike?"}
+{"anchor":null,"answer":"15:30","file":"faq.html","id":73,"kind":"numeric","question":"Until what hour can I get lunch?"}
+{"anchor":null,"answer":"Rooms tab","file":"faq.html","id":74,"kind":"paraphrase","question":"How can I reserve a conference space?"}
+{"anchor":null,"answer":"4417","file":"faq.html","id":75,"kind":"numeric","question":"What number do I dial for monitor problems?"}
+{"anchor":null,"answer":"library on floor 5","file":"faq.html","id":76,"kind":"paraphrase","question":"Where can I work in silence?"}
+{"anchor":null,"answer":"manager approval","file":"faq.html","id":77,"kind":"paraphrase","question":"What do I need to get an adjustable-height table?"}
+{"anchor":null,"answer":"18:00","file":"faq.html","id":78,"kind":"cross-lingual","question":"Wann ist das Gebäude am Wochenende geöffnet?"}
+{"anchor":null,"answer":"week of 21 April","file":"meeting-2025-03.txt","id":79,"kind":"paraphrase","question":"When will the servers be relocated?"}
+{"anchor":null,"answer":"380000 dollars","file":"meeting-2025-03.txt","id":80,"kind":"numeric","question":"What is the spending ceiling for promotion in the latter half of the year?"}
+{"anchor":null,"answer":"Lumina Cloud","file":"meeting-2025-03.txt","id":81,"kind":"paraphrase","question":"Which company will host our systems?"}
+{"anchor":null,"answer":"Jonas drafts the migration runbook","file":"meeting-2025-03.txt","id":82,"kind":"paraphrase","question":"Who is writing the runbook?"}
+{"anchor":null,"answer":"15 percent","file":"meeting-2025-03.txt","id":83,"kind":"numeric","question":"What price reduction is Amara aiming for?"}
+{"anchor":null,"answer":"offsite for the first week of June in Lisbon","file":"meeting-2025-03.txt","id":84,"kind":"keyword","question":"offsite June Lisbon"}
+{"anchor":null,"answer":"Staff shortages","file":"meeting-2025-03.txt","id":85,"kind":"paraphrase","question":"What could slow down the cutover?"}
+{"anchor":null,"answer":"patch 7.2","file":"meeting-2025-03.txt","id":86,"kind":"keyword","question":"legacy billing patch"}
+{"anchor":"Churn","answer":"stop paying","file":"glossary.xml","id":87,"kind":"paraphrase","question":"What does it mean when users cancel their subscriptions?"}
+{"anchor":"Backlog","answer":"waiting to be scheduled","file":"glossary.xml","id":88,"kind":"paraphrase","question":"What is a list of pending tasks called?"}
+{"anchor":"Idempotent","answer":"same result when repeated","file":"glossary.xml","id":89,"kind":"keyword","question":"idempotent definition"}
+{"anchor":"Runway","answer":"current cash","file":"glossary.xml","id":90,"kind":"paraphrase","question":"How many months can we survive on the money we have?"}
+{"anchor":"Latency","answer":"delay between a request","file":"glossary.xml","id":91,"kind":"keyword","question":"latency meaning"}
+{"anchor":"Cohort","answer":"common starting month","file":"glossary.xml","id":92,"kind":"paraphrase","question":"What do you call people who joined in the same month?"}
+{"anchor":null,"answer":"22 días","file":"politica-viajes.txt","id":93,"kind":"cross-lingual","question":"How many vacation days do employees get per year?"}
+{"anchor":null,"answer":"140 euros","file":"politica-viajes.txt","id":94,"kind":"cross-lingual","question":"What is the maximum hotel reimbursement per night?"}
+{"anchor":null,"answer":"menos de 4 horas","file":"politica-viajes.txt","id":95,"kind":"cross-lingual","question":"When is travelling by train mandatory?"}
+{"anchor":null,"answer":"15 días de antelación","file":"politica-viajes.txt","id":96,"kind":"cross-lingual","question":"How far in advance must a trip request be submitted?"}
+{"anchor":null,"answer":"0,30 euros","file":"politica-viajes.txt","id":97,"kind":"cross-lingual","question":"How much is paid per kilometre for a private car?"}
+{"anchor":null,"answer":"10 días","file":"politica-viajes.txt","id":98,"kind":"cross-lingual","question":"How soon after returning must receipts be handed in?"}
+{"anchor":null,"answer":"50000 euros","file":"politica-viajes.txt","id":99,"kind":"cross-lingual","question":"What is the medical coverage limit of the travel insurance?"}
+{"anchor":null,"answer":"aprobación del director","file":"politica-viajes.txt","id":100,"kind":"cross-lingual","question":"Who has to approve meetings with foreign clients?"}
+{"anchor":null,"answer":null,"file":null,"id":101,"kind":"unanswerable","question":"What is the chief executive's favourite colour?"}
+{"anchor":null,"answer":null,"file":null,"id":102,"kind":"unanswerable","question":"How many moons does Neptune have?"}
+{"anchor":null,"answer":null,"file":null,"id":103,"kind":"unanswerable","question":"Which airline does the company use for transatlantic flights?"}
+{"anchor":null,"answer":null,"file":null,"id":104,"kind":"unanswerable","question":"What was the revenue of the Antarctic region?"}
+{"anchor":null,"answer":null,"file":null,"id":105,"kind":"unanswerable","question":"Who won the football match last Sunday?"}
+{"anchor":null,"answer":null,"file":null,"id":106,"kind":"unanswerable","question":"What is the recipe for the cafeteria's tomato soup?"}

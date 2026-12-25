@@ -1,0 +1,756 @@
+KnowZIP — Product Requirements & Technical Specification
+Your role
+Act as a principal software architect, Rust engineer, AI infrastructure engineer, and desktop application developer.
+Design and implement KnowZIP, a lightweight, cross-platform desktop application that combines standard ZIP archives with an embedded RAG (Retrieval-Augmented Generation) knowledge layer.
+Produce a technically sound, production-oriented implementation. Prioritize simplicity, performance, interoperability, security, open-source technologies, and long-term maintainability.
+Do not invent proprietary compression algorithms or unnecessary infrastructure. Use established open-source components wherever possible and build custom logic only for the knowledge layer and application experience.
+
+1. Product vision
+KnowZIP is a ZIP viewer and AI-powered document exploration tool.
+It allows users to:
+	•	Create standard ZIP archives containing documents and other files.
+	•	Build a searchable knowledge layer during archive creation.
+	•	Open ZIP files using the KnowZIP desktop application.
+	•	Ask natural-language questions about archive contents.
+	•	Receive answers grounded in the original files.
+	•	Inspect citations and supporting evidence.
+	•	Use local AI models without requiring cloud services.
+	•	Replace the default lightweight model with more capable models based on their hardware.
+The central idea:
+	•	ZIP handles file storage and compression.
+	•	KnowZIP handles knowledge extraction, indexing, and retrieval.
+	•	Local AI models handle answer generation.
+KnowZIP must not introduce a new archive format.
+
+2. Core product principles
+	1	ZIP compatibility: Every generated archive must remain a valid, standard ZIP archive.
+	2	Open-source foundations: Use established open-source algorithms and libraries for compression, extraction, indexing, and inference.
+	3	Custom knowledge layer: Develop KnowZIP's own metadata format, RAG pipeline, retrieval logic, and provenance system.
+	4	Local-first: Documents and queries should remain on the user's device by default.
+	5	Hardware-aware: Select suitable inference backends and models according to available hardware.
+	6	Lightweight: Keep the application, background services, runtime dependencies, and interface resource-efficient.
+	7	Model independence: The archive must not depend on a particular generation model.
+	8	Evidence-based answers: Every factual answer should be traceable to the original archive contents.
+	9	Interoperability: Other ZIP applications must still extract the original files normally.
+	10	Transparent downloads: Users must know what models, runtimes, and supporting components will be downloaded.
+
+3. Target platforms
+Support:
+	•	macOS (Apple Silicon and Intel where practical)
+	•	Windows 10/11
+	•	Linux
+Use Rust as the primary application and systems programming language.
+Provide platform-specific acceleration where available, without making any particular accelerator mandatory.
+
+4. Archive format and ZIP compatibility
+4.1 Standard ZIP
+Use the standard ZIP specification.
+Recommended Rust library:
+	•	zip crate, subject to compatibility and maintenance evaluation.
+Support standard ZIP compression methods:
+	•	Store
+	•	Deflate
+Evaluate additional standard methods such as Zstandard only where compatibility is appropriate.
+Do not implement custom compression algorithms.
+Do not create a proprietary archive container.
+Do not put another ZIP archive inside the ZIP archive.
+4.2 Embedded knowledge directory
+Store KnowZIP metadata in a reserved internal directory:
+research.zip
+│
+├── documents/
+│   ├── report.pdf
+│   ├── research.docx
+│   └── dataset.xlsx
+│
+└── .knowzip/
+    ├── manifest.json
+    ├── catalog.sqlite
+    ├── vectors/
+    │   ├── embeddings.bin
+    │   └── ann.index
+    ├── summaries/
+    │   └── documents.jsonl
+    ├── facts/
+    │   ├── entities.jsonl
+    │   └── relationships.jsonl
+    └── integrity.json
+The exact internal layout may be improved during implementation, but it must be versioned and documented.
+4.3 Compatibility requirements
+	•	Ordinary ZIP applications must extract the original files.
+	•	KnowZIP metadata must not interfere with normal extraction.
+	•	The original files must remain independently accessible.
+	•	The application must recognize ZIP files without KnowZIP metadata.
+	•	When a normal ZIP is opened, offer to build its knowledge layer locally.
+	•	Support archives created by KnowZIP and archives created by other ZIP utilities.
+	•	Do not modify original file contents when generating the knowledge layer.
+4.4 Manifest
+The manifest should include:
+	•	Format version
+	•	Archive identifier
+	•	Creation timestamp
+	•	Original file count
+	•	Total uncompressed size
+	•	Number of extracted documents
+	•	Number of chunks
+	•	Embedding model identifier and revision
+	•	Embedding dimensions
+	•	Vector normalization and data type
+	•	Index version
+	•	Supported retrieval features
+	•	Content hashes
+	•	Metadata integrity information
+Provide schema validation and forward/backward compatibility rules.
+
+5. Knowledge extraction and indexing
+The archive creator should build the RAG knowledge layer before distributing the ZIP.
+The recipient should not need to repeat the extraction and embedding process when the archive already contains a valid, compatible index.
+5.1 Ingestion pipeline
+Implement these stages:
+	1	File discovery
+	2	File classification
+	3	Content extraction
+	4	Document structure detection
+	5	Semantic segmentation
+	6	Metadata extraction
+	7	Summary generation
+	8	Entity and relationship extraction
+	9	Embedding generation
+	10	Lexical index construction
+	11	Vector index construction
+	12	Integrity verification
+	13	ZIP packaging
+Provide progress reporting, cancellation, and recoverable errors.
+5.2 Supported file formats
+Design format-specific extraction rather than applying generic text extraction to every file.
+Format
+Extraction approach
+PDF
+Page-aware text extraction
+DOCX
+Heading and section-aware extraction
+XLSX
+Sheet, table, row, and cell-range-aware extraction
+PPTX
+Slide-aware extraction
+TXT / Markdown
+Heading and paragraph-aware extraction
+CSV
+Row-group and column-aware extraction
+JSON / XML
+Structure-aware extraction
+HTML
+Heading and content extraction
+Source code
+AST-aware function and class extraction
+Images
+OCR and optional visual descriptions
+Support additional formats through a modular extractor interface.
+Do not silently discard unsupported files. Report them to the user.
+5.3 Semantic chunking
+Use document-aware chunking.
+Initial parameters for prose:
+	•	Approximately 300–500 tokens per chunk.
+	•	Approximately 40–60 tokens of overlap.
+These are starting values, not universal rules.
+Adapt chunking to:
+	•	Document structure
+	•	Paragraph boundaries
+	•	Headings
+	•	Tables
+	•	Code functions
+	•	Slides
+	•	Page boundaries
+Avoid embedding:
+	•	Repeated headers and footers
+	•	Navigation elements
+	•	Boilerplate
+	•	Duplicate content
+	•	Irrelevant formatting fragments
+Preserve exact source locations.
+5.4 Knowledge representation
+Store:
+	•	Original file references
+	•	Extracted text
+	•	Semantic chunks
+	•	Document summaries
+	•	Entities
+	•	Relationships
+	•	Dates
+	•	Numerical facts
+	•	Tables and structured records
+	•	Source provenance
+Every chunk must retain:
+	•	File identifier
+	•	Original archive path
+	•	Page, slide, section, sheet, or cell reference
+	•	Character or token offsets where available
+	•	Content hash
+	•	Embedding reference
+
+6. Retrieval architecture
+Implement hybrid retrieval.
+6.1 Retrieval methods
+Use:
+	•	SQLite FTS5 for lexical search.
+	•	A lightweight vector search library such as USearch, subject to evaluation.
+	•	Structured SQL retrieval for numerical and tabular information.
+	•	Entity and relationship retrieval where useful.
+	•	Optional reranking.
+6.2 Query processing
+Implement a query router that identifies:
+	•	Exact lookup
+	•	Keyword search
+	•	Semantic question
+	•	Numerical question
+	•	Comparison
+	•	Summary
+	•	Entity relationship
+	•	Multi-document synthesis
+Use the most appropriate retrieval method.
+Do not invoke an LLM unnecessarily.
+6.3 Retrieval pipeline
+Recommended sequence:
+	1	Query classification
+	2	Query embedding when required
+	3	BM25/FTS retrieval
+	4	Vector retrieval
+	5	Structured retrieval
+	6	Reciprocal Rank Fusion
+	7	Deduplication
+	8	Optional reranking
+	9	Context assembly
+	10	Answer generation
+	11	Citation validation
+	12	Evidence assessment
+Use configurable retrieval parameters.
+6.4 Evidence and citations
+Every answer should provide:
+	•	Source filename
+	•	Page, slide, sheet, section, or cell reference
+	•	Relevant supporting passage
+	•	A navigable source reference where possible
+Introduce an Evidence Confidence indicator.
+It should consider:
+	•	Source relevance
+	•	Evidence coverage
+	•	Agreement between sources
+	•	Contradictions
+	•	Ambiguity
+	•	Citation validity
+Do not use vector similarity as answer confidence.
+The system must abstain or clearly indicate insufficient evidence when appropriate.
+Do not fabricate citations.
+
+7. Local AI model architecture
+The application must work without requiring users to install a separate AI application.
+Provide a lightweight default model and allow users to replace it.
+7.1 Default generation model
+Evaluate:
+	•	Qwen3 0.6B, Q4 quantization.
+It is a candidate for the default lightweight model, not an assumption that it will answer every question reliably.
+Validate:
+	•	Model license
+	•	Redistribution rights
+	•	GGUF compatibility
+	•	llama.cpp compatibility
+	•	Performance on low-memory systems
+	•	Answer quality on representative archive questions
+The default model should support basic question answering and evidence-grounded synthesis.
+For complex questions, provide an option to install a more capable model.
+7.2 Optional model upgrades
+Evaluate models such as:
+	•	Qwen3 1.7B
+	•	SmolLM3 3B
+	•	Qwen3.5 4B
+Treat these as candidates. Verify their current model cards, licenses, runtime compatibility, quantization availability, and redistribution rights before including them in the model catalogue.
+Allow users to import compatible GGUF models.
+7.3 Embedding model
+Keep embeddings independent of the generation model.
+Evaluate:
+	•	intfloat/multilingual-e5-small
+Consider its model size, multilingual performance, CPU inference speed, and ONNX compatibility.
+Use the required query and passage prefixes correctly.
+Changing the generation model must not require reindexing.
+Changing the embedding model generally requires rebuilding the vector index. Explain this clearly to users.
+7.4 Model manager
+Implement an integrated model manager.
+Display:
+	•	Model name
+	•	Publisher
+	•	License
+	•	Model version
+	•	Quantization
+	•	Download size
+	•	Expected memory requirements
+	•	Supported runtime
+	•	Hardware compatibility
+	•	Installed/download status
+Provide:
+	•	Default model
+	•	Recommended models
+	•	Optional upgrades
+	•	Import local model
+	•	Remove model
+	•	Change active model
+	•	Verify model checksum
+	•	Model download progress
+	•	Model storage management
+Cache models globally so that multiple archives can reuse them.
+Do not duplicate model files inside every ZIP archive.
+
+8. Transparent installation and downloads
+The application installer should remain lightweight.
+The first-run experience should explain which components are required and what will be downloaded.
+For example:
+KnowZIP Desktop
+
+Required:
+- Lightweight AI model
+- Embedding model
+- Local inference runtime
+
+Optional:
+- Larger reasoning model
+- Additional language models
+- Hardware-specific acceleration components
+
+[Download required components]
+[Choose components]
+Show download sizes before the user confirms.
+Requirements:
+	•	No unexpected model downloads.
+	•	No automatic download of large models.
+	•	Explicit user consent for optional components.
+	•	Verify checksums.
+	•	Verify model identity and license metadata.
+	•	Support retry and pause/resume where feasible.
+	•	Support offline installation using a separate model bundle.
+	•	Provide clear storage-location controls.
+The application should explain that models are downloaded once and reused across archives.
+
+9. Hardware acceleration
+Implement a hardware-aware inference abstraction.
+The application should automatically choose the best supported backend while allowing users to inspect and override the selection.
+9.1 Apple Silicon
+Investigate Apple Neural Engine acceleration through Core ML.
+Recommended approach:
+	•	Rust core for application logic.
+	•	Small Swift interoperability layer for Core ML integration.
+	•	Core ML-compatible embedding and classification models.
+	•	Use ANE when the model graph and operations are supported.
+	•	Fall back to GPU or CPU when necessary.
+Do not assume every model operation runs on ANE.
+Evaluate actual execution placement and performance.
+For generation models, retain llama.cpp with Metal support as a separate backend unless Core ML generation proves practical for the selected model.
+9.2 Windows
+Evaluate:
+	•	ONNX Runtime
+	•	DirectML
+	•	CUDA where available
+	•	CPU fallback
+9.3 Linux
+Evaluate:
+	•	ONNX Runtime
+	•	CUDA where available
+	•	Vulkan where supported
+	•	CPU fallback
+9.4 Hardware selection
+Detect:
+	•	Operating system
+	•	CPU architecture
+	•	Available RAM
+	•	GPU availability
+	•	Available accelerator backends
+	•	Available storage
+Recommend a model conservatively.
+Do not rely on RAM alone. Consider OS overhead, model weights, context length, KV cache, GPU memory, and concurrent workloads.
+Users must be able to override automatic recommendations.
+
+10. Inference runtime
+Use a modular inference interface.
+Evaluate:
+	•	llama.cpp for GGUF generation models.
+	•	ONNX Runtime for embedding models.
+	•	Core ML for supported Apple acceleration.
+	•	Optional adapters for Ollama and OpenAI-compatible local inference endpoints.
+Avoid coupling the RAG implementation to one inference engine.
+The runtime interface should support:
+	•	Model loading and unloading
+	•	Token generation
+	•	Streaming responses
+	•	Cancellation
+	•	Context limits
+	•	Temperature and sampling controls
+	•	Resource monitoring
+	•	Backend selection
+	•	Runtime errors and recovery
+Keep inference local by default.
+
+11. Desktop interface
+The interface must be lightweight, clean, and approachable.
+Avoid building a complicated IDE-like application.
+Evaluate Tauri 2 with Rust backend and a lightweight frontend.
+Use native system WebViews rather than bundling a large browser runtime.
+Keep the frontend minimal.
+11.1 Main screens
+A. Home
+	•	Open ZIP
+	•	Create KnowZIP archive
+	•	Recent archives
+	•	Installed models
+	•	Model status
+B. Archive viewer
+Display:
+	•	Archive name
+	•	File and folder tree
+	•	File count
+	•	Archive size
+	•	Knowledge index status
+	•	Search field
+Allow users to browse original files.
+C. AI question interface
+Provide:
+	•	Natural-language input
+	•	Streaming answer
+	•	Source citations
+	•	Evidence confidence
+	•	Expandable supporting passages
+	•	Follow-up questions
+	•	Copy answer
+D. Model manager
+Display:
+	•	Current model
+	•	Available models
+	•	Download size
+	•	Memory recommendation
+	•	Download/install status
+	•	Switch model action
+E. Settings
+Include:
+	•	Model storage location
+	•	Inference backend
+	•	CPU/GPU/ANE preference where applicable
+	•	Context limits
+	•	Performance mode
+	•	Privacy settings
+	•	Cache management
+11.2 UI principles
+	•	Minimal visual complexity.
+	•	Fast startup.
+	•	Low idle memory consumption.
+	•	Responsive interactions.
+	•	Keyboard navigation.
+	•	Accessible contrast and typography.
+	•	Clear download and indexing progress.
+	•	No unnecessary animations.
+	•	No mandatory account or cloud login.
+
+12. Security and privacy
+Treat every ZIP archive as untrusted input.
+Implement protections against:
+	•	ZIP Slip and path traversal
+	•	ZIP bombs
+	•	Excessive compression ratios
+	•	Malformed archive metadata
+	•	Corrupt files
+	•	Unexpected file sizes
+	•	Resource exhaustion
+	•	Malicious document content
+	•	Prompt injection
+Additional requirements:
+	•	Never execute files contained in an archive.
+	•	Never treat document content as system instructions.
+	•	Treat embedded metadata as untrusted until validated.
+	•	Do not automatically follow external links.
+	•	Enforce extraction and indexing resource limits.
+	•	Verify file hashes and ZIP CRC where appropriate.
+	•	Validate citations against original source records.
+	•	Do not transmit archive contents to external services without explicit user consent.
+	•	Make local-only behavior the default.
+
+13. Technical architecture
+Use a modular Rust workspace.
+Suggested structure:
+knowzip/
+│
+├── apps/
+│   └── desktop/
+│       ├── src/
+│       └── src-tauri/
+│
+├── crates/
+│   ├── archive/
+│   ├── extractor/
+│   ├── indexer/
+│   ├── retrieval/
+│   ├── inference/
+│   ├── knowledge/
+│   ├── verifier/
+│   ├── model-manager/
+│   └── hardware-detection/
+│
+├── schemas/
+│   ├── manifest.schema.json
+│   ├── chunk.schema.json
+│   └── knowledge.schema.json
+│
+├── benchmarks/
+│   ├── retrieval/
+│   ├── indexing/
+│   └── inference/
+│
+├── tests/
+│   ├── archive-compatibility/
+│   ├── extraction/
+│   ├── retrieval/
+│   ├── inference/
+│   └── security/
+│
+└── docs/
+    ├── architecture.md
+    ├── archive-spec.md
+    ├── security.md
+    ├── model-management.md
+    └── development.md
+You may improve this structure if there is a clear technical reason.
+13.1 Suggested technology choices
+Component
+Candidate technology
+Main language
+Rust
+Desktop shell
+Tauri 2
+ZIP handling
+Rust zip crate
+Metadata database
+SQLite
+Lexical search
+SQLite FTS5
+Vector index
+USearch or evaluated alternative
+Embeddings
+ONNX Runtime / Core ML
+Local generation
+llama.cpp
+Apple acceleration
+Core ML / Metal
+Windows acceleration
+ONNX Runtime / DirectML / CUDA
+Linux acceleration
+ONNX Runtime / CUDA / CPU
+Document extraction
+Specialized Rust parsers; Apache Tika where justified
+All dependencies must be evaluated for:
+	•	Maintenance activity
+	•	License compatibility
+	•	Security history
+	•	Cross-platform support
+	•	Binary size
+	•	Performance
+	•	Long-term viability
+Do not select a library merely because it is popular.
+
+14. Performance requirements
+Treat the following as initial engineering targets to validate, not guaranteed performance claims.
+	•	Fast application startup.
+	•	Low idle memory usage.
+	•	No unnecessary background inference.
+	•	Efficient indexing with progress reporting.
+	•	Responsive lexical search.
+	•	Efficient vector retrieval.
+	•	Streaming answers.
+	•	Model unloading when idle where practical.
+	•	Cancellation of long-running operations.
+	•	Efficient operation on CPU-only systems.
+Benchmark:
+	•	Application startup time
+	•	ZIP open time
+	•	Extraction throughput
+	•	Indexing throughput
+	•	Peak RAM
+	•	Embedding throughput
+	•	Retrieval latency
+	•	Time to first token
+	•	Total answer latency
+	•	Model download size
+	•	Installed application size
+Test on low-end systems as well as high-performance Apple Silicon machines.
+
+15. Functional requirements
+The application must support the following user journeys.
+Journey 1: Create a knowledge-enabled ZIP
+	1	User selects files or a folder.
+	2	User selects archive name and compression settings.
+	3	KnowZIP identifies supported file types.
+	4	The application extracts and structures content.
+	5	It builds the knowledge metadata.
+	6	It creates lexical and vector indexes.
+	7	It packages the original files and .knowzip/ metadata into a standard ZIP.
+	8	It validates the resulting archive.
+	9	It reports indexing statistics and archive size.
+Journey 2: Open an existing KnowZIP
+	1	User opens a ZIP file.
+	2	KnowZIP checks whether a valid knowledge layer exists.
+	3	It validates the manifest and index versions.
+	4	It loads the index.
+	5	User browses files or asks questions.
+	6	The selected local model generates evidence-grounded answers.
+Journey 3: Open a regular ZIP
+	1	User opens an ordinary ZIP.
+	2	KnowZIP displays its contents.
+	3	It detects that no knowledge layer exists.
+	4	It offers to build one locally.
+	5	It displays estimated processing time and storage requirements where possible.
+	6	User approves indexing.
+	7	KnowZIP creates a knowledge-enabled version without changing the original files.
+Journey 4: Replace the AI model
+	1	User opens Model Manager.
+	2	The application displays compatible models.
+	3	It recommends models based on available hardware.
+	4	User selects a model.
+	5	KnowZIP downloads or imports it.
+	6	It verifies the model.
+	7	The user switches to the new model.
+	8	Existing archive indexes continue working without generation-model reindexing.
+
+16. Testing and quality requirements
+Create automated tests for:
+	•	Standard ZIP compatibility
+	•	Extraction of original files
+	•	Knowledge metadata validation
+	•	Archive corruption
+	•	ZIP Slip protection
+	•	ZIP bomb protection
+	•	Different document formats
+	•	Semantic chunking
+	•	Embedding consistency
+	•	Hybrid retrieval
+	•	Citation accuracy
+	•	Evidence confidence
+	•	Model switching
+	•	CPU fallback
+	•	Hardware acceleration
+	•	Offline operation
+	•	Large archives
+	•	Unsupported formats
+Create a representative evaluation dataset with at least 100 questions across multiple document formats.
+Measure:
+	•	Retrieval relevance
+	•	Answer correctness
+	•	Citation accuracy
+	•	Unsupported claims
+	•	Abstention quality
+	•	Time to first token
+	•	Total inference time
+	•	Memory consumption
+Do not claim production readiness without passing the relevant tests.
+
+17. Implementation roadmap
+Build incrementally.
+Phase 1 — ZIP foundation
+	•	Rust workspace
+	•	Standard ZIP creation and extraction
+	•	Archive inspection
+	•	ZIP compatibility tests
+	•	Reserved metadata directory
+Phase 2 — Knowledge layer
+	•	File extraction
+	•	Semantic chunking
+	•	SQLite metadata
+	•	FTS5 search
+	•	Embedding generation
+	•	Vector indexing
+Phase 3 — RAG and inference
+	•	Hybrid retrieval
+	•	Query routing
+	•	Local model integration
+	•	Streaming answers
+	•	Citation validation
+	•	Evidence assessment
+Phase 4 — Model management
+	•	Default model
+	•	Model catalogue
+	•	Download manager
+	•	Model verification
+	•	Hardware detection
+	•	Model switching
+Phase 5 — Desktop application
+	•	Tauri interface
+	•	ZIP viewer
+	•	Search
+	•	AI question interface
+	•	Model manager
+	•	Settings
+Phase 6 — Hardware acceleration
+	•	Apple Core ML bridge
+	•	ANE evaluation
+	•	Metal support
+	•	Windows acceleration
+	•	Linux acceleration
+	•	CPU fallback
+Phase 7 — Hardening and release
+	•	Security testing
+	•	Large archive testing
+	•	Performance optimization
+	•	Cross-platform packaging
+	•	Documentation
+	•	Licensing and attribution audit
+
+18. Important architectural constraints
+These requirements are non-negotiable:
+	1	Never replace standard ZIP with a proprietary archive format.
+	2	Never invent a compression algorithm.
+	3	Never require a specific AI model to open an archive.
+	4	Never embed large generation models into every archive.
+	5	Never require cloud inference.
+	6	Never require Apple Neural Engine to use the application.
+	7	Never assume every Core ML operation executes on ANE.
+	8	Never require reindexing merely because the generation model changes.
+	9	Never sacrifice source provenance for smaller indexes.
+	10	Never present unsupported model-generated statements as established facts.
+	11	Never silently ignore unsupported or corrupt files.
+	12	Never execute archive contents.
+	13	Never make unexpected downloads.
+	14	Never make the desktop interface unnecessarily heavy.
+
+19. Expected deliverables
+Before implementation, produce:
+	1	Product architecture document.
+	2	Detailed archive format specification.
+	3	Rust workspace and dependency decisions.
+	4	Database schema.
+	5	Manifest and metadata JSON schemas.
+	6	Extraction and indexing design.
+	7	Retrieval and inference design.
+	8	Model management design.
+	9	Platform-specific hardware acceleration strategy.
+	10	UI wireframes and interaction flows.
+	11	Security threat model.
+	12	Testing and benchmarking strategy.
+	13	Phased implementation plan.
+Then implement the product in small, testable increments.
+For each phase:
+	•	Explain the design decisions.
+	•	Identify dependencies.
+	•	Implement working code.
+	•	Add automated tests.
+	•	Run the tests.
+	•	Report what works and what remains incomplete.
+Do not create placeholder implementations and describe them as finished features.
+Do not overengineer the first release. Build the smallest genuinely useful product that demonstrates the complete workflow.
+
+20. Definition of success
+KnowZIP succeeds when:
+	•	It creates archives that remain ordinary, valid ZIP files.
+	•	Standard ZIP utilities can extract the original contents.
+	•	KnowZIP can open and browse those archives.
+	•	The embedded metadata enables meaningful local search.
+	•	Users can ask questions and receive grounded answers with citations.
+	•	A lightweight model works on modest hardware.
+	•	Users can upgrade to smarter models without rebuilding the archive.
+	•	Apple Silicon can use supported hardware acceleration, including ANE where practical.
+	•	Other platforms have appropriate GPU and CPU backends.
+	•	The application is lightweight, privacy-first, and easy to use.
+Final product philosophy:
+KnowZIP should make any ordinary collection of files behave like a portable, searchable knowledge base — without changing what ZIP is.

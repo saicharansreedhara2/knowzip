@@ -1,0 +1,16 @@
+[package]
+name = "knowzip-answer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+knowzip-knowledge = { version = "0.1.0", path = "../knowledge" }
+knowzip-retrieval = { version = "0.1.0", path = "../retrieval" }
+thiserror = "2.0.24"
+
+[dev-dependencies]
+knowzip-archive = { path = "../archive" }
+knowzip-extractor = { path = "../extractor" }
+knowzip-indexer = { path = "../indexer" }
+tempfile = "3.27.0"

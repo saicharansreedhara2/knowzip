@@ -1,0 +1,13 @@
+[package]
+name = "knowzip-inference"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+knowzip-knowledge = { version = "0.1.0", path = "../knowledge" }
+ort = "2.0.0-rc.15"
+serde_json = "1.0.157"
+thiserror = "2.0.24"
+tokenizers = "0.23.2"
+ureq = { version = "3.6.0", features = ["json"] }

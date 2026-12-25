@@ -1,0 +1,18 @@
+[package]
+name = "knowzip-knowledge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+hex = "0.4.3"
+knowzip-archive = { version = "0.1.0", path = "../archive" }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+tempfile = "3.27.0"
+thiserror = "2.0.24"
+
+[dev-dependencies]
+serde_json = "1.0.157"

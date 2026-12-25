@@ -1,0 +1,20 @@
+[package]
+name = "knowzip-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "knowzip"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4.6.10", features = ["derive", "env"] }
+knowzip-answer = { version = "0.1.0", path = "../../crates/answer" }
+knowzip-archive = { version = "0.1.0", path = "../../crates/archive" }
+knowzip-extractor = { version = "0.1.0", path = "../../crates/extractor" }
+knowzip-indexer = { version = "0.1.0", path = "../../crates/indexer" }
+knowzip-inference = { version = "0.1.0", path = "../../crates/inference" }
+knowzip-knowledge = { version = "0.1.0", path = "../../crates/knowledge" }
+knowzip-retrieval = { version = "0.1.0", path = "../../crates/retrieval" }
+knowzip-verifier = { version = "0.1.0", path = "../../crates/verifier" }

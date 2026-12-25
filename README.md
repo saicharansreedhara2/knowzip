@@ -1,0 +1,28 @@
+# KnowZIP
+
+Standard ZIP archives with an embedded RAG knowledge layer (`.knowzip/`), explored through local AI models.
+
+Spec: `docs/spec.txt` (original RTF in `docs/KnowZip-spec.rtf`).
+
+## Status
+- Phase 1 (ZIP foundation): done. `knowzip-archive`: build, inspect, safe extract, 10 compatibility/security tests.
+- Phase 2 (knowledge layer), slice A: done. Manifest + integrity, extractors (text/code, Markdown, CSV/TSV, JSON), chunker, SQLite catalog with FTS5, verifier, BM25 search, CLI.
+- Phase 2, slice B (part 1): done. PDF (page-aware), DOCX, PPTX, XLSX/XLS/ODS, HTML, XML extractors; indexing an existing plain ZIP (`knowzip index`); large files stream instead of loading into memory.
+- Phase 2, slice B (part 2): done. Embeddings via ONNX Runtime (multilingual-e5-small int8), exact vector store, model-identity checks, hybrid BM25 + vector retrieval with RRF, `--embed` and `search --mode`.
+- Evaluation harness: done. 106 questions over 11 documents in 10 formats, optional distractors, fusion weight sweep. See `docs/evaluation.md` (key finding: hybrid beats vector only once the corpus is crowded; cross-lingual is weak).
+- Next: summaries/entities, RTF/other extractors, then Phase 3 (query router, LLM generation, citation validation, evidence confidence).
+
+## Embedding model (not in the repo)
+Models are cached globally, never inside archives. Dev setup used `~/.cache/knowzip/models/multilingual-e5-small-int8/` (model.onnx, tokenizer.json, config.json from Xenova/multilingual-e5-small, a quantized export of the MIT-licensed intfloat/multilingual-e5-small; SHA-256 of model.onnx `f80102d3...c193`). Override with `--model-dir` or `KNOWZIP_MODEL_DIR`. Tests that need the model skip themselves when it is absent.
+
+## Try it
+```
+cargo run -p knowzip-cli -- build <folder> out.zip
+cargo run -p knowzip-cli -- index existing.zip indexed.zip   # add a layer to a plain ZIP
+cargo run -p knowzip-cli -- info out.zip
+cargo run -p knowzip-cli -- verify out.zip --full
+cargo run -p knowzip-cli -- build <folder> out.zip --embed   # adds semantic search
+cargo run -p knowzip-cli -- search out.zip "your query" [--mode hybrid|keyword|vector]
+```
+Evaluation: `cargo run --release -p knowzip-eval -- --distractors 400 --sweep`.
+Format details: `docs/archive-spec.md`. Results: `docs/evaluation.md`.
