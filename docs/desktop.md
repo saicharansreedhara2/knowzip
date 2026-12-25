@@ -17,7 +17,7 @@ apps/desktop/
 cargo run -p knowzip-desktop --features metal          # macOS, runs models itself on the GPU
 cargo run -p knowzip-desktop --features llama          # other platforms, CPU
 cargo run -p knowzip-desktop                           # no built-in runtime; uses a local Ollama server
-cd apps/desktop/src-tauri && cargo tauri build --features metal   # .app and .dmg (needs: cargo install tauri-cli --version 2.13.1 --locked)
+cd apps/desktop/src-tauri && cargo tauri build --features metal --bundles app   # KnowZIP.app, about 61 MB (needs: cargo install tauri-cli --version 2.13.1 --locked)
 cd apps/desktop/ui-tests && npm install && npm test    # UI tests
 ```
 
@@ -39,7 +39,7 @@ Keyboard: Ctrl/Cmd+O open, Ctrl/Cmd+1-5 switch screens, Ctrl/Cmd+K focus the que
 
 ## Known gaps
 - Tested on macOS only. No Windows/Linux build has been run.
-- The app icon is a placeholder; the app is not code-signed or notarized.
+- The app icon is a placeholder. The bundle is only ad-hoc signed, not signed with a Developer ID or notarized, so another Mac's Gatekeeper will warn about it. The minimum macOS version is set to 12 in `tauri.conf.json` (llama.cpp needs `std::filesystem`, which Tauri's default floor of 10.13 does not provide). The `.dmg` target was not built.
 - No drag-and-drop of ZIP files onto the window, and no "extract files" action (use any ZIP tool; the files are ordinary).
 - Follow-ups are basic (previous question added to retrieval for short questions); there is no conversation memory in the model prompt.
 - The Neural Engine is not used. Embeddings run on the CPU through ONNX Runtime.
