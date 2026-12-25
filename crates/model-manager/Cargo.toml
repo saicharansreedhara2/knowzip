@@ -5,3 +5,15 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+hex = "0.4.3"
+knowzip-hardware-detection = { version = "0.1.0", path = "../hardware-detection" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+thiserror = "2.0.24"
+ureq = "3.6.0"
+
+[dev-dependencies]
+hex = "0.4.3"
+sha2 = "0.11.3"
+tempfile = "3.27.0"

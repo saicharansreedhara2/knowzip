@@ -10,7 +10,8 @@ Spec: `docs/spec.txt` (original RTF in `docs/KnowZip-spec.rtf`).
 - Phase 2, slice B (part 1): done. PDF (page-aware), DOCX, PPTX, XLSX/XLS/ODS, HTML, XML extractors; indexing an existing plain ZIP (`knowzip index`); large files stream instead of loading into memory.
 - Phase 2, slice B (part 2): done. Embeddings via ONNX Runtime (multilingual-e5-small int8), exact vector store, model-identity checks, hybrid BM25 + vector retrieval with RRF, `--embed` and `search --mode`.
 - Evaluation harness: done. 106 questions over 11 documents in 10 formats, optional distractors, fusion weight sweep. See `docs/evaluation.md` (key finding: hybrid beats vector only once the corpus is crowded; cross-lingual is weak).
-- Next: summaries/entities, RTF/other extractors, then Phase 3 (query router, LLM generation, citation validation, evidence confidence).
+- Phase 4 (model manager): hardware detection, verified model catalogue, memory-aware recommendations, consent-gated resumable checksum-verified downloads, offline bundles, GGUF import. See `docs/model-management.md`.
+- Next: native llama.cpp backend, summaries/entities, RTF/other extractors, then Phase 3 (query router, LLM generation, citation validation, evidence confidence).
 
 ## Embedding model (not in the repo)
 Models are cached globally, never inside archives. Dev setup used `~/.cache/knowzip/models/multilingual-e5-small-int8/` (model.onnx, tokenizer.json, config.json from Xenova/multilingual-e5-small, a quantized export of the MIT-licensed intfloat/multilingual-e5-small; SHA-256 of model.onnx `f80102d3...c193`). Override with `--model-dir` or `KNOWZIP_MODEL_DIR`. Tests that need the model skip themselves when it is absent.

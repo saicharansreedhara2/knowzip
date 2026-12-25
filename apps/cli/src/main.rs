@@ -12,6 +12,7 @@ use knowzip_answer::{ask, AskOptions, Level, Support};
 use knowzip_inference::{E5Embedder, HttpGenerator};
 use knowzip_knowledge::{Catalog, Embedder};
 use knowzip_retrieval::{hybrid_search, VectorSearcher};
+use knowzip_model_manager as mm;
 use knowzip_verifier::{verify, Depth, Status};
 
 #[derive(Parser)]
@@ -44,7 +45,48 @@ enum Mode {
 }
 
 #[derive(Subcommand)]
+enum ModelsCmd {
+    /// List catalogue models with install status and how well they fit this machine
+    List,
+    /// Recommend a generation model for this machine
+    Recommend {
+        /// Context length used for the memory estimate
+        #[arg(long, default_value_t = 4096)]
+        context: u64,
+    },
+    /// Download models (shows the total size and asks before downloading)
+    Download {
+        ids: Vec<String>,
+        /// Skip the confirmation prompt (the size is still printed)
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Re-check installed models against their published checksums
+    Verify { ids: Vec<String> },
+    /// Make an installed model the active one
+    Use { id: String },
+    /// Delete a model from disk
+    Remove { id: String },
+    /// Import a local GGUF model
+    Import { file: PathBuf, name: String },
+    /// Copy installed models into a folder for offline installation elsewhere
+    ExportBundle { dir: PathBuf, ids: Vec<String> },
+    /// Install models from an offline bundle folder
+    ImportBundle { dir: PathBuf },
+}
+
+#[derive(Subcommand)]
 enum Cmd {
+    /// Show detected hardware and available accelerators
+    Hardware,
+    /// Manage local AI models
+    Models {
+        /// Model storage folder (default: ~/.cache/knowzip/models or $KNOWZIP_MODELS)
+        #[arg(long, global = true)]
+        dir: Option<PathBuf>,
+        #[command(subcommand)]
+        cmd: ModelsCmd,
+    },
     /// Build a knowledge-enabled ZIP from a folder
     Build {
         src: PathBuf,
@@ -136,9 +178,138 @@ fn report(out: &std::path::Path, stats: &BuildStats) {
     }
 }
 
+fn mb(b: u64) -> String {
+    // Decimal units, matching how model files are published.
+    if b >= 1_000_000_000 { format!("{:.2} GB", b as f64 / 1e9) } else { format!("{:.0} MB", b as f64 / 1e6) }
+}
+
+fn models_cmd(dir: Option<PathBuf>, cmd: ModelsCmd) -> Result<(), Box<dyn std::error::Error>> {
+    let root = dir.unwrap_or_else(mm::default_root);
+    let store = mm::ModelStore::new(&root);
+    let catalog = mm::Catalog::builtin();
+    let hw = knowzip_hardware_detection::detect(&root);
+    let find = |id: &str| catalog.get(id).cloned().ok_or_else(|| format!("unknown model {id:?} (see `knowzip models list`)"));
+    match cmd {
+        ModelsCmd::List => {
+            let rec = mm::recommend(&catalog, &hw, 4096);
+            println!("Model folder: {}  ({} free)\n", root.display(), mb(hw.free_disk_bytes));
+            println!("{:<28} {:<10} {:>9} {:<11} {:<13} FIT ON THIS MACHINE", "ID", "QUANT", "DOWNLOAD", "LICENSE", "STATUS");
+            for m in &catalog.models {
+                let status = match store.status(m) {
+                    mm::Status::NotInstalled => "not installed".to_string(),
+                    mm::Status::Partial { bytes } => format!("partial {}", mb(bytes)),
+                    mm::Status::Present => "present".into(),
+                    mm::Status::Installed => "installed".into(),
+                    mm::Status::Corrupt(_) => "CORRUPT".into(),
+                };
+                let fit = rec.ranked.iter().find(|a| a.id == m.id).map(|a| format!("{:?} (~{})", a.verdict, mb(a.required_bytes))).unwrap_or_else(|| "n/a".into());
+                let mark = if store.active(m.kind).as_deref() == Some(&m.id) { "*" } else { " " };
+                println!("{mark}{:<27} {:<10} {:>9} {:<11} {:<13} {fit}", m.id, m.quantization, mb(m.download_bytes()), m.license, status);
+            }
+            for c in store.custom_models() {
+                println!(" {:<27} {:<10} {:>9} {:<11} {:<13}", c.id, "custom", mb(c.size_bytes), c.license, "imported");
+            }
+            println!("\n* = active.  Models are stored once and shared by all archives.");
+        }
+        ModelsCmd::Recommend { context } => {
+            let r = mm::recommend(&catalog, &hw, context);
+            let os = if hw.os_version.starts_with(&hw.os) { hw.os_version.clone() } else { format!("{} {}", hw.os, hw.os_version) };
+            println!("{os} ({}), {} cores, {:.1} GiB RAM ({:.1} GiB free), accelerators: {:?}", hw.arch, hw.physical_cores, knowzip_hardware_detection::gib(hw.total_ram_bytes), knowzip_hardware_detection::gib(hw.available_ram_bytes), hw.accelerators);
+            println!("Memory available for a model: {} ({})", mb(r.budget.bytes), r.budget.explanation);
+            match &r.pick {
+                Some(id) => {
+                    let m = catalog.get(id).unwrap();
+                    println!("\nRecommended: {} ({}, {}, {}); needs about {} at {context} tokens of context.", m.name, m.quantization, mb(m.download_bytes()), m.license, mb(mm::memory_required(m, context)));
+                    println!("Install with: knowzip models download {id}");
+                }
+                None => println!("\nNo catalogue model fits comfortably on this machine. You can still import a smaller GGUF."),
+            }
+            println!("\nAll generation models, best first:");
+            for a in &r.ranked {
+                let m = catalog.get(&a.id).unwrap();
+                println!("  {:<22} {:<9} ~{:<9} {:?}{}", a.id, m.quantization, mb(a.required_bytes), a.verdict, if a.notes.is_empty() { String::new() } else { format!("  [{}]", a.notes.join("; ")) });
+            }
+            println!("\nEstimates cover weights, KV cache and runtime buffers; they are not measured speeds.");
+        }
+        ModelsCmd::Download { ids, yes } => {
+            let entries = ids.iter().map(|i| find(i)).collect::<Result<Vec<_>, _>>()?;
+            if entries.is_empty() {
+                return Err("name at least one model (see `knowzip models list`)".into());
+            }
+            let plan = mm::DownloadPlan::new(&store, entries.clone());
+            println!("About to download into {}:", root.display());
+            for m in &entries {
+                println!("  {} ({}, license {}, from huggingface.co/{} @ {})", m.id, mb(m.download_bytes()), m.license, m.source.repo, &m.source.revision[..8]);
+            }
+            println!("Total to download: {}  (free space: {})", mb(plan.bytes_to_download), mb(hw.free_disk_bytes));
+            if plan.bytes_to_download == 0 {
+                println!("Nothing to download: already complete.");
+            }
+            if !yes && plan.bytes_to_download > 0 {
+                eprint!("Download now? [y/N] ");
+                let mut line = String::new();
+                std::io::stdin().read_line(&mut line)?;
+                if !line.trim().eq_ignore_ascii_case("y") {
+                    return Err("cancelled: nothing was downloaded".into());
+                }
+            }
+            let approved = plan.clone().approve(plan.bytes_to_download)?;
+            let cancel = AtomicBool::new(false);
+            mm::download(&store, &approved, &mut |p| eprint!("\r{:<28} {:>5.1}%  ({} of {})   ", p.file, 100.0 * p.overall_done as f64 / p.overall_total.max(1) as f64, mb(p.overall_done), mb(p.overall_total)), &cancel)?;
+            eprintln!();
+            println!("Downloaded and verified {} model(s).", entries.len());
+        }
+        ModelsCmd::Verify { ids } => {
+            let targets: Vec<mm::ModelEntry> = if ids.is_empty() { catalog.models.iter().filter(|m| !matches!(store.status(m), mm::Status::NotInstalled)).cloned().collect() } else { ids.iter().map(|i| find(i)).collect::<Result<_, _>>()? };
+            let mut bad = false;
+            for m in targets {
+                let problems = store.verify(&m)?;
+                if problems.is_empty() {
+                    println!("{}: OK (checksums match the catalogue)", m.id);
+                } else {
+                    bad = true;
+                    for p in problems {
+                        println!("{}: PROBLEM {p}", m.id);
+                    }
+                }
+            }
+            if bad {
+                return Err("verification failed".into());
+            }
+        }
+        ModelsCmd::Use { id } => {
+            store.set_active(&catalog, &id)?;
+            println!("Active model set to {id}.");
+        }
+        ModelsCmd::Remove { id } => {
+            let freed = store.remove(&id)?;
+            println!("Removed {id}, freed {}.", mb(freed));
+        }
+        ModelsCmd::Import { file, name } => {
+            let m = store.import_gguf(&file, &name)?;
+            println!("Imported {} ({}). License unknown; it is not verified against any publisher.", m.id, mb(m.size_bytes));
+        }
+        ModelsCmd::ExportBundle { dir, ids } => {
+            let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+            store.export_bundle(&catalog, &refs, &dir)?;
+            println!("Bundle written to {}.", dir.display());
+        }
+        ModelsCmd::ImportBundle { dir } => {
+            let done = store.import_bundle(&catalog, &dir)?;
+            println!("Installed from bundle: {}", done.join(", "));
+        }
+    }
+    Ok(())
+}
+
 fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let limits = Limits::default();
     match cli.cmd {
+        Cmd::Hardware => {
+            let hw = knowzip_hardware_detection::detect(&mm::default_root());
+            println!("{}", serde_json::to_string_pretty(&hw)?);
+        }
+        Cmd::Models { dir, cmd } => models_cmd(dir, cmd)?,
         Cmd::Build { src, out, embed } => {
             let emb = embed.then(|| load_embedder(&cli.model_dir)).transpose()?;
             let e = emb.as_ref().map(|e| e as &dyn Embedder);

@@ -13,8 +13,11 @@ clap = { version = "4.6.10", features = ["derive", "env"] }
 knowzip-answer = { version = "0.1.0", path = "../../crates/answer" }
 knowzip-archive = { version = "0.1.0", path = "../../crates/archive" }
 knowzip-extractor = { version = "0.1.0", path = "../../crates/extractor" }
+knowzip-hardware-detection = { version = "0.1.0", path = "../../crates/hardware-detection" }
 knowzip-indexer = { version = "0.1.0", path = "../../crates/indexer" }
 knowzip-inference = { version = "0.1.0", path = "../../crates/inference" }
 knowzip-knowledge = { version = "0.1.0", path = "../../crates/knowledge" }
+knowzip-model-manager = { version = "0.1.0", path = "../../crates/model-manager" }
 knowzip-retrieval = { version = "0.1.0", path = "../../crates/retrieval" }
 knowzip-verifier = { version = "0.1.0", path = "../../crates/verifier" }
+serde_json = "1.0.157"
