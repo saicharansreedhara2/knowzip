@@ -24,7 +24,7 @@ const EVIL = '<img src=x onerror="window.__pwned=1">.txt';
 const archive = (status = 'ready') => ({
   path: '/Users/me/docs.zip', name: 'docs.zip', size_bytes: 5000, file_count: 2, uncompressed_bytes: 9000,
   entries: [{ path: EVIL, size: 10, compressed: 8 }, { path: 'policy.txt', size: 500, compressed: 300 }],
-  knowledge: { status, problems: status === 'damaged' ? ['catalog.sqlite was modified'] : [], documents: 2, chunks: 5, unsupported: [{ path: 'blob.bin', reason: 'no extractor for .bin files' }], semantic: { in_archive: false, model: null, available: false, note: null } },
+  knowledge: { entities: 12, relations: 5, status, problems: status === 'damaged' ? ['catalog.sqlite was modified'] : [], documents: 2, chunks: 5, unsupported: [{ path: 'blob.bin', reason: 'no extractor for .bin files' }], semantic: { in_archive: false, model: null, available: false, note: null } },
 });
 const answer = (over = {}) => ({
   question: 'q', text: 'Staff receive 27 days of leave [S1]. <b>bold</b>', abstained: false, used_model: true, model: 'llama.cpp:x', query_type: 'Numerical',
@@ -73,7 +73,7 @@ test('home shows actions, model status and recent archives', async () => {
 });
 
 test('opening an archive lists files as inert text, never as HTML', async () => {
-  const ui = await boot({ pick_zip: '/Users/me/docs.zip', open_archive: archive(), preview: { path: EVIL, size: 10, kind: 'text', text: '<script>window.__pwned=2</script>', truncated: false } });
+  const ui = await boot({ pick_zip: '/Users/me/docs.zip', open_archive: archive(), preview: { path: EVIL, size: 10, kind: 'text', text: '<script>window.__pwned=2</script>', truncated: false, summary: 'A <i>summary</i> of the file.', outline: ['One', 'Two'] } });
   await ui.click(ui.byText('button', 'Open a ZIP'));
   assert.equal(ui.$('#nav [aria-current="page"]').dataset.screen, 'archive');
   assert.match(ui.$('#screen-archive').textContent, /docs\.zip/);
@@ -82,6 +82,9 @@ test('opening an archive lists files as inert text, never as HTML', async () => 
   assert.equal(ui.$$('#screen-archive img').length, 0, 'no element was created from the file name');
   await ui.click(ui.byText('.file', 'onerror'));
   assert.equal(ui.$('#preview-pane pre').textContent, '<script>window.__pwned=2</script>');
+  assert.match(ui.$('#preview-pane').textContent, /Summary: A <i>summary<\/i> of the file\./, 'stored summary is shown as text');
+  assert.match(ui.$('#preview-pane').textContent, /Sections: One · Two/);
+  assert.equal(ui.$$('#preview-pane i').length, 0);
   assert.equal(ui.$$('#screen-archive script').length, 0);
   assert.equal(ui.w.__pwned, undefined, 'nothing executed');
   // filtering

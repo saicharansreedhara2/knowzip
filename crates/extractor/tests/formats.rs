@@ -183,3 +183,79 @@ fn garbage_input_fails_cleanly_for_every_binary_format() {
     let x = xlsx();
     assert!(matches!(r.extract("t.xlsx", &x[..x.len() / 2]), Outcome::Failed { .. }));
 }
+
+fn pdf_lines(pages: &[Vec<&str>]) -> Vec<u8> {
+    use lopdf::{content::{Content, Operation}, dictionary, Document, Object, Stream};
+    let mut doc = Document::with_version("1.5");
+    let pages_id = doc.new_object_id();
+    let font = doc.add_object(dictionary! {"Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica"});
+    let res = doc.add_object(dictionary! {"Font" => dictionary! {"F1" => font}});
+    let mut kids = Vec::new();
+    for lines in pages {
+        let mut ops = vec![Operation::new("BT", vec![]), Operation::new("Tf", vec!["F1".into(), 11.into()]), Operation::new("TL", vec![16.into()]), Operation::new("Td", vec![50.into(), 740.into()])];
+        for l in lines {
+            ops.push(Operation::new("Tj", vec![Object::string_literal(*l)]));
+            ops.push(Operation::new("T*", vec![]));
+        }
+        ops.push(Operation::new("ET", vec![]));
+        let cid = doc.add_object(Stream::new(dictionary! {}, Content { operations: ops }.encode().unwrap()));
+        kids.push(doc.add_object(dictionary! {"Type" => "Page", "Parent" => pages_id, "Contents" => cid}).into());
+    }
+    let n = kids.len() as i64;
+    doc.objects.insert(pages_id, Object::Dictionary(dictionary! {"Type" => "Pages", "Kids" => kids, "Count" => n, "Resources" => res, "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()]}));
+    let cat = doc.add_object(dictionary! {"Type" => "Catalog", "Pages" => pages_id});
+    doc.trailer.set("Root", cat);
+    let mut out = Vec::new();
+    doc.save_to(&mut out).unwrap();
+    out
+}
+
+#[test]
+fn pdf_running_headers_footers_and_page_numbers_are_removed() {
+    let pages: Vec<Vec<&str>> = (1..=4)
+        .map(|n| match n {
+            1 => vec!["ACME CONFIDENTIAL", "Chapter one explains the payment outage.", "The gateway failed for 47 minutes.", "Page 1 of 4"],
+            2 => vec!["ACME CONFIDENTIAL", "Chapter two lists the root causes.", "Page 2 of 4"],
+            3 => vec!["ACME CONFIDENTIAL", "Chapter three assigns follow-up work.", "Page 3 of 4"],
+            _ => vec!["ACME CONFIDENTIAL", "Chapter four closes the report.", "Page 4 of 4"],
+        })
+        .collect();
+    let s = ok("r.pdf", &pdf_lines(&pages));
+    assert_eq!(s.len(), 4);
+    let all: String = s.iter().map(|x| x.text.as_str()).collect::<Vec<_>>().join("\n");
+    assert!(!all.contains("ACME CONFIDENTIAL") && !all.contains("Page 1 of 4") && !all.contains("Page 3 of 4"), "{all}");
+    assert!(all.contains("47 minutes") && all.contains("Chapter four closes the report."), "content stays: {all}");
+    // two pages are too few to tell a header from content: nothing is removed
+    let two = ok("t.pdf", &pdf_lines(&pages[..2]));
+    assert!(two[0].text.contains("ACME CONFIDENTIAL"));
+    // a line that is repeated on only some pages is content
+    let some = ok("u.pdf", &pdf_lines(&[vec!["Note: see appendix", "Alpha"], vec!["Beta"], vec!["Gamma"], vec!["Delta"], vec!["Epsilon"]]));
+    assert!(some[0].text.contains("Note: see appendix"));
+}
+
+#[test]
+fn rtf_text_is_extracted_without_markup() {
+    let rtf = br"{\rtf1\ansi\deff0{\fonttbl{\f0 Helvetica;}}{\colortbl;\red0\green0\blue0;}{\*\generator Riched20 10.0}{\info{\title Secret}}\f0\fs24 Hello \b bold\b0  world\par Second paragraph with caf\'e9 and \u8364? 40\tab units \emdash done\par {\pict\wmetafile8 0102030405}Last \{braces\} and \\ slash.\par}";
+    let s = ok("a.rtf", rtf);
+    assert_eq!(s.len(), 1);
+    let t = &s[0].text;
+    // the space after a control word (\emdash) is a delimiter, not text
+    assert!(t.starts_with("Hello bold world\n\nSecond paragraph with café and € 40\tunits —done"), "{t:?}");
+    assert!(t.contains(r"Last {braces} and \ slash."), "{t:?}");
+    for junk in ["Helvetica", "Riched20", "Secret", "0102030405", r"\par", "fonttbl"] {
+        assert!(!t.contains(junk), "{junk} leaked into {t:?}");
+    }
+    assert!(matches!(Registry::default().extract("x.rtf", b"plain text, not rtf"), Outcome::Failed { .. }));
+    assert!(ok("empty.rtf", br"{\rtf1\ansi }").is_empty());
+}
+
+#[test]
+fn the_projects_own_spec_rtf_is_searchable_text() {
+    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/KnowZip-spec.rtf");
+    let Ok(bytes) = std::fs::read(&p) else { return };
+    let s = ok("KnowZip-spec.rtf", &bytes);
+    let t = &s[0].text;
+    assert!(t.contains("ZIP Slip") && t.contains("Qwen3 0.6B") && t.contains("Reciprocal Rank Fusion"), "spec text should be readable");
+    assert!(!t.contains("fonttbl") && !t.contains(r"\rtf1") && !t.contains("expandedcolortbl"));
+    assert!(t.len() > 20_000, "{}", t.len());
+}

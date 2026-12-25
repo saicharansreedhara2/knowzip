@@ -109,7 +109,7 @@ fn echoed_source_headers_are_not_claims() {
     let raw = "file: hr-policy.docx | section \"People Policy > Time away\" [S1]. New parents may take 16 weeks of parental leave [S1].";
     let v = validate(raw, &s);
     assert_eq!((v.claims, v.supported_claims, v.total_citations, v.valid_citations), (1, 1, 1, 1), "{v:?}");
-    assert_eq!(assess("How many weeks of parental leave?", false, &s, &v).level, Level::Strong);
+    assert_eq!(assess("How many weeks of parental leave?", false, &s, &v, &[]).level, Level::Strong);
     let shown = display_text(raw, &v);
     assert_eq!(shown, "New parents may take 16 weeks of parental leave [S1].", "{shown}");
 }
@@ -137,36 +137,50 @@ fn evidence_levels_follow_verification() {
     let q = "How many days of annual leave do staff receive?";
 
     let v = validate("Staff receive 27 days of annual leave [S1].", &sources[..1]);
-    let e = assess(q, false, &sources[..1], &v);
+    let e = assess(q, false, &sources[..1], &v, &[]);
     assert_eq!(e.level, Level::Strong, "{:?}", e.reasons);
     assert!(e.relevance > 0.5 && e.coverage == 1.0 && e.citation_validity == 1.0);
 
     // abstention and missing citations
     let none = Validation::default();
-    assert_eq!(assess(q, true, &sources, &none).level, Level::Insufficient);
+    assert_eq!(assess(q, true, &sources, &none, &[]).level, Level::Insufficient);
     // no citation written by the model, but the claim checks out: found by verification, capped at Moderate
     let v = validate("Staff receive 27 days of annual leave.", &sources[..1]);
-    let e = assess(q, false, &sources[..1], &v);
+    let e = assess(q, false, &sources[..1], &v, &[]);
     assert_eq!(e.level, Level::Moderate, "{:?}", e);
     assert!(e.reasons.iter().any(|r| r.contains("matched by verification")));
     // an uncited claim that NO source supports stays insufficient
     let v = validate("Staff receive 99 days of annual leave.", &sources[..1]);
-    assert_eq!(assess(q, false, &sources[..1], &v).level, Level::Insufficient);
+    assert_eq!(assess(q, false, &sources[..1], &v, &[]).level, Level::Insufficient);
 
     // a fabricated number is never "strong"
     let v = validate("Staff receive 31 days of annual leave [S1].", &sources[..1]);
-    assert_eq!(assess(q, false, &sources[..1], &v).level, Level::Insufficient);
+    assert_eq!(assess(q, false, &sources[..1], &v, &[]).level, Level::Insufficient);
 
     // one good claim plus one uncited claim downgrades
     let v = validate("Staff receive 27 days of annual leave [S1]. The office also has free parking for everyone.", &sources[..1]);
-    let e = assess(q, false, &sources[..1], &v);
+    let e = assess(q, false, &sources[..1], &v, &[]);
     assert!(e.level <= Level::Moderate && e.reasons.iter().any(|r| r.contains("no citation")), "{:?}", e);
 
     // conflicting numbers across files => weak, and reported
     let v = validate("Staff receive 27 days of annual leave [S1]. Annual leave is 30 days [S2].", &sources[..2]);
-    let e = assess(q, false, &sources[..2], &v);
+    let e = assess(q, false, &sources[..2], &v, &[]);
     assert_eq!(e.level, Level::Weak, "{:?}", e);
     assert!(!e.conflicts.is_empty());
+}
+
+#[test]
+fn a_sentence_is_verified_in_the_context_of_its_section_heading() {
+    // regression: "# Project Tern / Owner: Priya Raman" - the project is named only in the heading
+    let mut s = src(1, "roadmap.md", "Owner: Priya Raman\nLaunch date: 14 March 2026");
+    s.location = Location::Section { path: "Roadmap > Project Tern".into() };
+    s.heading = Some("Roadmap > Project Tern".into());
+    let v = validate("Project Tern is led by Priya Raman [S1].", &[s.clone()]);
+    assert_eq!(v.valid_citations, 1, "{v:?}");
+    assert_eq!(validate("Project Tern launches on 14 March 2026 [S1].", &[s.clone()]).valid_citations, 1);
+    // the heading only helps for what it actually names
+    assert_eq!(validate("Project Osprey is led by Priya Raman [S1].", &[s.clone()]).valid_citations, 0);
+    assert_eq!(validate("Project Tern is led by Jonas Berg [S1].", &[s]).valid_citations, 0);
 }
 
 #[test]
@@ -194,7 +208,7 @@ fn a_competing_document_downgrades_even_when_not_cited() {
         src(2, "archive/note-7.md", "Project Tern launch date is 28 July 2027."),
     ];
     let v = validate("Project Tern launch date is 28 July 2027 [S2].", &s);
-    let e = assess("When does Project Tern go live?", false, &s, &v);
+    let e = assess("When does Project Tern go live?", false, &s, &v, &[]);
     assert_eq!(e.level, Level::Weak, "{:?}", e);
     assert!(!e.conflicts.is_empty());
 }
@@ -206,13 +220,13 @@ fn different_entities_are_not_conflicts() {
         src(2, "b.pptx", "Project Osprey has a budget of 910 thousand dollars."),
     ];
     let v = validate("Project Tern has a budget of 2.4 million dollars [S1]. Project Osprey has a budget of 910 thousand dollars [S2].", &s);
-    let e = assess("What are the project budgets?", false, &s, &v);
+    let e = assess("What are the project budgets?", false, &s, &v, &[]);
     assert!(e.conflicts.is_empty(), "{:?}", e.conflicts);
     assert_eq!(e.level, Level::Strong, "{:?}", e);
     // the same subject with different numbers is a conflict
     let s = vec![src(1, "a.txt", "The notice period is 60 days."), src(2, "b.txt", "The notice period is 30 days.")];
     let v = validate("The notice period is 60 days [S1]. The notice period is 30 days [S2].", &s);
-    assert!(!assess("How long is the notice period?", false, &s, &v).conflicts.is_empty());
+    assert!(!assess("How long is the notice period?", false, &s, &v, &[]).conflicts.is_empty());
 }
 
 #[test]
@@ -224,19 +238,19 @@ fn true_but_off_topic_copy_paste_is_not_strong_evidence() {
     ];
     let v = validate("Row 1: company: Harbor Analytics | city: Lisbon | contract_value: 20000 | renewal_month: January [S1].", &s);
     assert_eq!(v.valid_citations, 1, "the text IS in the source");
-    let e = assess("Who won the football match last Sunday?", false, &s, &v);
+    let e = assess("Who won the football match last Sunday?", false, &s, &v, &[]);
     assert_eq!(e.level, Level::Weak, "{e:?}");
     assert!(e.reasons.iter().any(|r| r.contains("shares nothing")));
     let v = validate("A quarterly drill of the on-call rotation will be introduced [S2].", &s);
-    assert_eq!(assess("How soon after returning must receipts be handed in?", false, &s, &v).level, Level::Weak);
+    assert_eq!(assess("How soon after returning must receipts be handed in?", false, &s, &v, &[]).level, Level::Weak);
     // stemming: "connection" in the question matches "connect" in the answer
     let s = vec![src(1, "api.json", "service.timeouts.connect_ms: 2500")];
     let v = validate("service.timeouts.connect_ms: 2500 [S1]", &s);
-    assert_ne!(assess("How long do we wait to establish a connection?", false, &s, &v).level, Level::Weak);
+    assert_ne!(assess("How long do we wait to establish a connection?", false, &s, &v, &[]).level, Level::Weak);
     // and a correct paraphrase stays strong
     let s = vec![src(1, "hr.docx", "New parents may take 16 weeks of parental leave.")];
     let v = validate("New parents may take 16 weeks of parental leave [S1].", &s);
-    assert_eq!(assess("How many weeks off do new parents get?", false, &s, &v).level, Level::Strong);
+    assert_eq!(assess("How many weeks off do new parents get?", false, &s, &v, &[]).level, Level::Strong);
 }
 
 #[test]
@@ -247,7 +261,7 @@ fn ambiguity_is_flagged_when_many_files_match_equally() {
         src(3, "c.txt", "The warranty period lasts 12 months."),
     ];
     let v = validate("The warranty period is 12 months [S1].", &s);
-    let e = assess("What is the warranty period?", false, &s, &v);
+    let e = assess("What is the warranty period?", false, &s, &v, &[]);
     assert!(e.ambiguous && e.level == Level::Moderate, "{:?}", e);
 }
 
@@ -402,4 +416,49 @@ fn short_followups_borrow_the_previous_question_for_retrieval_only() {
     // a long, self-contained question ignores the hint
     let long = ask(&cat, None, Some(&Scripted("x")), "How many days of annual leave do staff get each year?", &AskOptions { retrieval_hint: Some("quokka island".into()), force_llm: true, ..Default::default() }, &mut |_| true).unwrap();
     assert_eq!(long.sources[0].path, "hr.txt");
+}
+
+#[test]
+fn conflicting_statements_anywhere_in_the_archive_downgrade_the_answer() {
+    // regression from evaluation: near-duplicate notes state different owners for the same project
+    let d = tempdir().unwrap();
+    let s = d.path().join("src");
+    fs::create_dir_all(&s).unwrap();
+    fs::write(s.join("roadmap.md"), "# Project Tern\nOwner: Priya Raman\nLaunch date: 14 March 2026\n\n# Project Osprey\nOwner: Jonas Berg\n").unwrap();
+    fs::write(s.join("old-notes.md"), "# Archive note\nProject Tern is led by Omar Haddad and is planned for 28 January 2028.\n").unwrap();
+    let out = d.path().join("c.zip");
+    build_knowzip(&s, &out, &BuildOptions::default(), &Registry::default(), None, &AtomicBool::new(false), &mut |_| {}).unwrap();
+    let cat = Catalog::open_from_archive(&out, &Limits::default()).unwrap();
+
+    let model = Scripted("Project Tern is led by Priya Raman.");
+    let ans = ask(&cat, None, Some(&model), "Who is in charge of Project Tern?", &AskOptions { force_llm: true, ..Default::default() }, &mut |_| true).unwrap();
+    assert_eq!(ans.evidence.level, Level::Weak, "{:?}", ans.evidence);
+    let c = ans.evidence.conflicts.join(" ");
+    assert!(c.contains("Priya Raman") && c.contains("Omar Haddad") && c.contains("roadmap.md") && c.contains("old-notes.md"), "{c}");
+
+    // the same kind of question about an entity with a single, consistent statement is unaffected
+    let model = Scripted("Project Osprey is led by Jonas Berg.");
+    let ans = ask(&cat, None, Some(&model), "Who is in charge of Project Osprey?", &AskOptions { force_llm: true, ..Default::default() }, &mut |_| true).unwrap();
+    assert!(ans.evidence.conflicts.is_empty(), "{:?}", ans.evidence.conflicts);
+    assert_eq!(ans.evidence.level, Level::Moderate, "verified by matching, no conflicts: {:?}", ans.evidence);
+}
+
+#[test]
+fn summary_questions_lead_with_the_stored_summary() {
+    let d = tempdir().unwrap();
+    let s = d.path().join("src");
+    fs::create_dir_all(&s).unwrap();
+    fs::write(s.join("incident-report.txt"), "Incident report. On 9 February 2025 the payment gateway was unavailable for 47 minutes. The root cause was an expired TLS certificate. Customers were notified on the status page.\n").unwrap();
+    fs::write(s.join("other.txt"), "Cafeteria opening hours are posted near the entrance every Monday morning.\n").unwrap();
+    let out = d.path().join("s.zip");
+    build_knowzip(&s, &out, &BuildOptions::default(), &Registry::default(), None, &AtomicBool::new(false), &mut |_| {}).unwrap();
+    let cat = Catalog::open_from_archive(&out, &Limits::default()).unwrap();
+    let model = Scripted("The payment gateway was unavailable for 47 minutes [S1].");
+    let ans = ask(&cat, None, Some(&model), "Summarize the incident report", &AskOptions::default(), &mut |_| true).unwrap();
+    assert_eq!(ans.plan.kind, knowzip_retrieval::QueryKind::Summary);
+    assert_eq!(ans.sources[0].path, "incident-report.txt");
+    assert!(ans.sources[0].chunk_ids.is_empty(), "the first source is the stored summary, not a chunk");
+    assert!(ans.sources[0].text.contains("47 minutes"));
+    assert_eq!(ans.sources.iter().map(|s| s.n).collect::<Vec<_>>(), (1..=ans.sources.len()).collect::<Vec<_>>());
+    assert_eq!(ans.evidence.level, Level::Strong, "{:?}", ans.evidence);
 }

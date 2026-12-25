@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 /// Version of the `.knowzip/` layout written by this build.
 pub const FORMAT_VERSION: u32 = 1;
 /// Version of the catalog schema and chunking/index semantics.
-pub const INDEX_VERSION: u32 = 1;
+/// Version 2 added summaries, entities, mentions and relations to the catalog.
+pub const INDEX_VERSION: u32 = 2;
 pub const MANIFEST_PATH: &str = ".knowzip/manifest.json";
 pub const INTEGRITY_PATH: &str = ".knowzip/integrity.json";
 pub const CATALOG_PATH: &str = ".knowzip/catalog.sqlite";
@@ -47,6 +48,12 @@ pub struct Manifest {
     /// SHA-256 of every original file, keyed by archive path.
     pub content_hashes: BTreeMap<String, String>,
     pub unsupported: Vec<UnsupportedFile>,
+    /// Entities and relationships recorded in the catalog (0 for archives
+    /// written before they existed).
+    #[serde(default)]
+    pub entity_count: usize,
+    #[serde(default)]
+    pub relation_count: usize,
 }
 
 /// `.knowzip/integrity.json`: hashes of the other metadata files. Detects

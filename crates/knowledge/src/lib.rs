@@ -8,7 +8,7 @@ mod generate;
 mod manifest;
 mod vectors;
 
-pub use catalog::{row_to_chunk, Catalog, CatalogError, FileRecord};
+pub use catalog::{row_to_chunk, Catalog, CatalogError, FileRecord, FileSummary};
 pub use chunk::{Chunk, Location};
 pub use embed::{EmbedError, Embedder};
 pub use generate::{GenerateError, GenerateRequest, Generator};

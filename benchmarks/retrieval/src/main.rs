@@ -16,7 +16,7 @@ use knowzip_indexer::{build_knowzip, BuildOptions};
 use knowzip_inference::E5Embedder;
 use knowzip_knowledge::{Catalog, Embedder};
 use knowzip_verifier::{verify, Depth, Status};
-use knowzip_retrieval::{fts_search, hybrid_search_weighted, Hit, VectorSearcher, Weights};
+use knowzip_retrieval::{competing_facts, entity_search, fts_search, hybrid_search_weighted, Hit, VectorSearcher, Weights};
 
 #[derive(Parser)]
 #[command(about = "Evaluate KnowZIP retrieval on a generated corpus")]
@@ -72,6 +72,12 @@ struct Args {
     /// Only evaluate the first N questions in --answers mode (0 = all)
     #[arg(long, default_value_t = 0)]
     answer_limit: usize,
+    /// Weight of entity/relationship retrieval in hybrid fusion (0 = off)
+    #[arg(long, default_value_t = 0.0)]
+    entity_weight: f64,
+    /// Report how accurate entity/relationship retrieval is on its own
+    #[arg(long)]
+    entity_report: bool,
     /// Retrieval depth
     #[arg(long, default_value_t = 10)]
     k: usize,
@@ -216,7 +222,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let hits = match mode {
                 Mode::Keyword => fts_search(&cat, &q.text, args.k)?,
                 Mode::Vector => searcher.as_ref().unwrap().search(&cat, &q.text, args.k)?,
-                Mode::Hybrid => hybrid_search_weighted(&cat, searcher.as_ref(), &q.text, args.k, Weights { min_coverage: args.min_coverage, paragraph: args.paragraph_weight, rrf_k: args.rrf_k, ..Default::default() })?,
+                Mode::Hybrid => hybrid_search_weighted(&cat, searcher.as_ref(), &q.text, args.k, Weights { min_coverage: args.min_coverage, paragraph: args.paragraph_weight, rrf_k: args.rrf_k, entity: args.entity_weight, ..Default::default() })?,
             };
             latency.entry(mode).or_default().push(t.elapsed().as_secs_f64() * 1000.0);
             if q.kind == Kind::Unanswerable {
@@ -268,6 +274,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         println!("(vector similarity alone is a weak abstention signal if these ranges overlap)");
     }
+    if args.entity_report {
+        let (mut fired, mut top1, mut top3) = (0, 0, 0);
+        let mut wrong = vec![];
+        for q in questions.iter().filter(|q| q.kind != Kind::Unanswerable) {
+            let hits = entity_search(&cat, &q.text, 10)?;
+            if hits.is_empty() { continue; }
+            fired += 1;
+            let rank = hits.iter().position(|h| is_hit(q, h)).map(|p| p + 1);
+            top1 += usize::from(rank == Some(1));
+            top3 += usize::from(rank.is_some_and(|r| r <= 3));
+            if rank != Some(1) {
+                wrong.push(format!("  #{:<3} {}\n       want {:?}; {} hit(s), top: {:?} / {:?}", q.id, q.text, q.answer.as_deref().unwrap_or(""), hits.len(), hits[0].chunk.path, hits[0].snippet.chars().take(70).collect::<String>()));
+            }
+        }
+        println!("\nEntity retrieval alone: fired on {fired} of {answerable} questions; top-1 correct {top1} ({:.0}%), top-3 {top3} ({:.0}%)", 100.0 * top1 as f64 / fired.max(1) as f64, 100.0 * top3 as f64 / fired.max(1) as f64);
+        if args.show_misses { println!("{}", wrong.join("\n")); }
+    }
     if args.answers {
         answer_eval(&args, &questions, &cat, searcher.as_ref())?;
     }
@@ -281,7 +304,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         let mut all = Tally::default();
                         let mut per: BTreeMap<&str, Tally> = BTreeMap::new();
                         for q in questions.iter().filter(|q| q.kind != Kind::Unanswerable) {
-                            let hits = hybrid_search_weighted(&cat, Some(sv), &q.text, args.k, Weights { lexical: 1.0, vector: 1.0, min_coverage, paragraph, rrf_k })?;
+                            let hits = hybrid_search_weighted(&cat, Some(sv), &q.text, args.k, Weights { lexical: 1.0, vector: 1.0, min_coverage, paragraph, rrf_k, entity: args.entity_weight })?;
                             let rank = hits.iter().position(|h| is_hit(q, h)).map(|p| p + 1);
                             all.add(rank);
                             per.entry(q.kind.name()).or_default().add(rank);
@@ -380,6 +403,8 @@ fn answer_eval(
     let mut by_level: BTreeMap<(bool, u8), usize> = BTreeMap::new();
     let (mut ttft, mut total_ms) = (vec![], vec![]);
     let (mut cit_total, mut cit_valid) = (0, 0);
+    // (answerable, correct, flagged Weak-or-lower) for questions the archive answers consistently vs. with conflicting statements
+    let (mut plain, mut conflicted) = ((0usize, 0usize, 0usize), (0usize, 0usize, 0usize));
     let mut bad = vec![];
     for q in questions.iter().take(n) {
         let ans = ask(cat, searcher, Some(generator), &q.text, &opts, &mut |_| true)?;
@@ -403,6 +428,11 @@ fn answer_eval(
         }
         answerable += 1;
         let ok = !ans.abstained && answer_is_correct(q, &ans.raw);
+        let has_conflict = !competing_facts(cat, &q.text)?.is_empty();
+        let g = if has_conflict { &mut conflicted } else { &mut plain };
+        g.0 += 1;
+        g.1 += usize::from(ok);
+        g.2 += usize::from(level <= Level::Weak);
         correct += usize::from(ok);
         wrong_abstain += usize::from(ans.abstained);
         wrong_answer += usize::from(!ans.abstained && !ok);
@@ -416,6 +446,8 @@ fn answer_eval(
     println!("  wrongly abstained:  {wrong_abstain} ({:.1}%)", pct(wrong_abstain, answerable));
     println!("  wrong answers:      {wrong_answer} ({:.1}%)", pct(wrong_answer, answerable));
     println!("  unanswerable:       {unans_abstained}/{unans} abstained; {unans_confident} answered with evidence >= Moderate");
+    println!("  questions whose entity the archive describes consistently: {} -> {} correct ({:.0}%), {} rated Weak or lower", plain.0, plain.1, pct(plain.1, plain.0), plain.2);
+    println!("  questions where the archive contradicts itself:            {} -> {} correct ({:.0}%), {} rated Weak or lower ({:.0}%)", conflicted.0, conflicted.1, pct(conflicted.1, conflicted.0), conflicted.2, pct(conflicted.2, conflicted.0));
     println!("  citations verified: {cit_valid}/{cit_total} ({:.1}%)", pct(cit_valid, cit_total));
     println!("  evidence level vs correctness (answerable questions):");
     for (label, lv) in [("Strong", Level::Strong), ("Moderate", Level::Moderate), ("Weak", Level::Weak), ("Insufficient", Level::Insufficient)] {

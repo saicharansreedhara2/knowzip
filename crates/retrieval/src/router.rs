@@ -87,7 +87,7 @@ pub fn route(query: &str) -> Plan {
         return mk(QueryKind::MultiDocument, 16, 8, base, true);
     }
     if has_phrase(&lower, &["related to", "relationship between", "relationship of", "connected to", "reports to", "works with", "depends on", "who owns", "who manages", "who is responsible", "in charge of", "who leads"]) {
-        return mk(QueryKind::EntityRelationship, 10, 5, base, true);
+        return mk(QueryKind::EntityRelationship, 10, 3, Weights { entity: 1.0, ..base }, true);
     }
     if has_phrase(&lower, &["how many", "how much", "how long", "how often", "how far", "how big", "how heavy", "what percentage", "what percent", "what is the total", "what is the number", "what was the revenue", "what date", "which year", "when is", "when was", "when does", "when will", "at what time", "what time"])
         || (w.iter().any(|t| t.chars().any(|c| c.is_ascii_digit())) && is_question)

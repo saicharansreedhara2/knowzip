@@ -10,6 +10,7 @@ knowzip-archive = { version = "0.1.0", path = "../archive" }
 knowzip-extractor = { version = "0.1.0", path = "../extractor" }
 knowzip-knowledge = { version = "0.1.0", path = "../knowledge" }
 knowzip-verifier = { version = "0.1.0", path = "../verifier" }
+regex = "1.13.2"
 serde_json = "1.0.157"
 sha2 = "0.11.3"
 tempfile = "3.27.0"

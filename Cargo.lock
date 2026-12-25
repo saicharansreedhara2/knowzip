@@ -2439,6 +2439,7 @@ dependencies = [
  "knowzip-knowledge",
  "knowzip-retrieval",
  "knowzip-verifier",
+ "regex",
  "serde_json",
  "sha2",
  "tempfile",

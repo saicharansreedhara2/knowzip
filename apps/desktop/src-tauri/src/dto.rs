@@ -33,6 +33,8 @@ pub struct KnowledgeDto {
     pub problems: Vec<String>,
     pub documents: usize,
     pub chunks: usize,
+    pub entities: usize,
+    pub relations: usize,
     pub semantic: SemanticDto,
     pub unsupported: Vec<UnsupportedDto>,
 }
@@ -56,6 +58,9 @@ pub struct PreviewDto {
     pub kind: String,
     pub text: String,
     pub truncated: bool,
+    /// Stored extractive summary of the file (from the search index), if any.
+    pub summary: Option<String>,
+    pub outline: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

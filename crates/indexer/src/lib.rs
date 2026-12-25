@@ -2,7 +2,9 @@
 //! cataloging, packaging, and verification.
 
 mod chunker;
+mod enrich;
 mod pipeline;
 
+pub use enrich::{extract_mentions, extract_relations, summarize, Mention, Relation, Summary};
 pub use chunker::{chunk_text, paragraph_texts, estimate_tokens, ChunkConfig, RawChunk};
 pub use pipeline::{build_knowzip, index_existing_zip, BuildOptions, BuildStats, Error, Progress, Stage};

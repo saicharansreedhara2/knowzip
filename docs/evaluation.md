@@ -64,3 +64,25 @@ Calibration needed two more fixes that the native run exposed (it produced sligh
 | Insufficient | 17 | 28 |
 
 Limits: the topicality check is lexical, so a wrong answer that happens to share one word with the question can still pass; and a correct answer with no shared wording is shown as Weak. Treat Strong/Moderate as a floor on reliability for this model and corpus, not a guarantee.
+
+## Entities, relations and conflict detection
+The catalog now stores entities, relations and per-file summaries (docs/archive-spec.md). Measured on the crowded corpus (445 chunks, 400 near-duplicate distractors):
+
+| Entity retrieval as a ranker | hit@1 | hit@3 | hit@5 | MRR |
+|---|---|---|---|---|
+| off | 63% | 84% | 87% | 0.733 |
+| weight 1.0 | 60% | 80% | 86% | 0.708 |
+| weight 2.0 | 60% | 75% | 78% | 0.683 |
+
+On its own it fires on 26 of 100 questions and is **100% correct (26/26) on the clean corpus** but only 46% correct on the crowded one. The cause is the corpus, not the ranker: my distractors state different owners, dates and cities for the same named projects and companies, so for those questions the archive contradicts itself and no retriever can tell which statement is authoritative. Consequently entity retrieval is off by default and enabled by the router only for relationship questions ("Who is in charge of...").
+
+The more valuable use is **conflict detection**. With the native qwen3:0.6b backend (106 questions):
+
+| Group | Questions | Correct | Rated Weak or lower |
+|---|---|---|---|
+| Archive describes the entity consistently | 86 | 51 (59%) | 62 |
+| Archive contradicts itself | 14 | 5 (36%) | **14 (100%)** |
+
+Every question with a contradiction was flagged, with the competing values and files named. Strong and Moderate evidence stayed at 13/13 and 11/11 correct, and no unanswerable question was answered with Moderate or better evidence. Overall correctness is 56% (60% before conflict routing), because ownership questions that used to be right by luck are now wrong-but-flagged. Caveat: the corpus is synthetic and its contradictions are deliberate; real archives are usually consistent, so expect fewer flags and more value from the retrieval side.
+
+Other changes measured or verified along the way: verifying a claim in the context of its section heading (a section "# Project Tern / Owner: Priya Raman" now verifies "Project Tern is led by Priya Raman"), PDF running headers/footers removed (three or more pages, short lines on at least 60% of pages), and RTF extraction (the project's own spec RTF is now searchable).

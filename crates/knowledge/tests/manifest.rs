@@ -5,7 +5,7 @@ fn sample() -> Manifest {
         format_version: 1, min_reader_version: 1, archive_id: "abc".into(), created_unix: 1,
         generator: "t".into(), file_count: 1, total_size: 1, document_count: 1, chunk_count: 1,
         embedding: None, index_version: 1, features: vec![], content_hashes: [("a".to_string(), "0".repeat(64))].into(),
-        unsupported: vec![],
+        unsupported: vec![], entity_count: 0, relation_count: 0,
     }
 }
 

@@ -8,6 +8,7 @@ mod json_ex;
 mod markdown;
 mod pdf;
 mod pptx;
+mod rtf;
 mod sections;
 mod text;
 mod xlsx;
@@ -58,6 +59,7 @@ impl Default for Registry {
                 Box::new(pptx::Pptx),
                 Box::new(xlsx::Spreadsheet),
                 Box::new(pdf::Pdf),
+                Box::new(rtf::Rtf),
                 Box::new(html_ex::HtmlDoc),
                 Box::new(xml_ex::Xml),
                 Box::new(csv_ex::Csv),

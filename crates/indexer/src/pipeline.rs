@@ -17,7 +17,7 @@ use knowzip_verifier::{Depth, Status};
 use sha2::{Digest, Sha256};
 use walkdir::WalkDir;
 
-use crate::{chunk_text, paragraph_texts, ChunkConfig};
+use crate::{chunk_text, extract_mentions, extract_relations, paragraph_texts, summarize, ChunkConfig};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -83,6 +83,8 @@ pub struct BuildStats {
     pub indexed_files: usize,
     pub chunks: usize,
     pub duplicate_chunks_skipped: usize,
+    pub entities: usize,
+    pub relations: usize,
     /// Unsupported or failed files: archived intact, not searchable.
     pub unsupported: Vec<UnsupportedFile>,
     /// Symlink entries in a source ZIP. They cannot be carried over.
@@ -192,7 +194,7 @@ impl<'a> Writer<'a> {
                     self.stats.duplicate_chunks_skipped += 1;
                     continue;
                 }
-                self.catalog.insert_chunk(
+                let chunk_id = self.catalog.insert_chunk(
                     file_id,
                     ordinal,
                     &seg.location,
@@ -202,12 +204,40 @@ impl<'a> Writer<'a> {
                     c.byte_start as u64,
                     c.byte_end as u64,
                 )?;
+                self.enrich_chunk(chunk_id, &c.text, seg.heading.as_deref())?;
                 ordinal += 1;
                 self.stats.chunks += 1;
                 any = true;
             }
         }
         self.stats.indexed_files += usize::from(any);
+        if any {
+            let pairs: Vec<(Option<String>, String)> = segments.iter().map(|s| (s.heading.clone(), s.text.clone())).collect();
+            let sm = summarize(rel, kind, &pairs);
+            self.catalog.set_summary(file_id, sm.title.as_deref(), &sm.summary, &sm.outline, sm.words)?;
+        }
+        Ok(())
+    }
+
+    /// Record the entities and relationships found in one chunk. Offsets are
+    /// relative to the chunk text, like the chunk's own provenance.
+    fn enrich_chunk(&mut self, chunk_id: i64, text: &str, heading: Option<&str>) -> Result<(), Error> {
+        let mentions = extract_mentions(text);
+        for m in &mentions {
+            let id = self.catalog.entity(m.kind, &m.value, &m.norm)?;
+            self.catalog.add_mention(id, chunk_id, m.start, m.end)?;
+        }
+        // Slides and sections name their subject in the heading; use its last component.
+        let subject_heading = heading.map(|h| h.rsplit(" > ").next().unwrap_or(h));
+        for r in extract_relations(text, subject_heading, &mentions) {
+            let subject = self.catalog.entity(r.subject.kind, &r.subject.value, &r.subject.norm)?;
+            let object = match &r.object {
+                Some(o) => Some(self.catalog.entity(o.kind, &o.value, &o.norm)?),
+                None => None,
+            };
+            self.catalog.add_relation(subject, &r.predicate, object, &r.object_text, chunk_id, &r.evidence, r.basis)?;
+            self.stats.relations += 1;
+        }
         Ok(())
     }
 
@@ -268,6 +298,7 @@ impl<'a> Writer<'a> {
         cancel: &AtomicBool,
         on_progress: &mut dyn FnMut(Progress),
     ) -> Result<BuildStats, Error> {
+        self.stats.entities = self.catalog.entity_count()?;
         self.catalog.finish()?;
         let vectors = match self.embedder {
             Some(e) if self.stats.chunks > 0 => Some(self.embed_chunks(e, cancel, on_progress)?),
@@ -290,9 +321,17 @@ impl<'a> Writer<'a> {
             chunk_count: self.stats.chunks,
             embedding: self.embedder.filter(|_| vectors.is_some()).map(|e| e.info()),
             index_version: INDEX_VERSION,
-            features: if vectors.is_some() { vec!["fts5".into(), "vectors-exact".into()] } else { vec!["fts5".into()] },
+            features: {
+                let mut f = vec!["fts5".to_string(), "summaries".into(), "entities".into(), "relations".into()];
+                if vectors.is_some() {
+                    f.push("vectors-exact".into());
+                }
+                f
+            },
             content_hashes: std::mem::take(&mut self.hashes),
             unsupported: self.stats.unsupported.clone(),
+            entity_count: self.stats.entities,
+            relation_count: self.stats.relations,
         };
         let manifest_bytes = manifest.to_vec();
         let mut integrity = Integrity {

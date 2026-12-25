@@ -2,7 +2,9 @@
 //! search, structured retrieval, and fusion are added in later slices.
 
 mod router;
+mod structured;
 pub use router::{route, Plan, QueryKind};
+pub use structured::{competing_facts, entities_in_query, entity_search, summaries_for_query, CompetingFacts, EntityRef};
 
 use knowzip_knowledge::{row_to_chunk, Catalog, CatalogError, Chunk};
 
@@ -20,6 +22,7 @@ pub struct Hit {
 pub const FOUND_KEYWORD: u8 = 1;
 pub const FOUND_VECTOR: u8 = 2;
 pub const FOUND_PARAGRAPH: u8 = 4;
+pub const FOUND_ENTITY: u8 = 8;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SearchError {
@@ -256,11 +259,14 @@ pub struct Weights {
     pub paragraph: f64,
     /// RRF rank constant: smaller values make the top ranks count for more.
     pub rrf_k: f64,
+    /// Weight of entity/relationship retrieval (0 disables it). Off by default;
+    /// the router turns it on for relationship questions.
+    pub entity: f64,
 }
 
 impl Default for Weights {
     fn default() -> Self {
-        Self { lexical: 1.0, vector: 1.0, min_coverage: 0.0, paragraph: 0.0, rrf_k: 10.0 }
+        Self { lexical: 1.0, vector: 1.0, min_coverage: 0.0, paragraph: 0.0, rrf_k: 10.0, entity: 0.0 }
     }
 }
 
@@ -286,8 +292,19 @@ pub fn hybrid_search_weighted(
         SearchError::Catalog(c) => VectorSearchError::Catalog(c),
         SearchError::Sql(s) => VectorSearchError::Catalog(s.into()),
     })?;
+    let entity_hits = if weights.entity > 0.0 {
+        entity_search(catalog, query, pool).map_err(|e| match e {
+            SearchError::Catalog(c) => VectorSearchError::Catalog(c),
+            SearchError::Sql(s) => VectorSearchError::Catalog(s.into()),
+        })?
+    } else {
+        vec![]
+    };
     let Some(v) = vectors else {
-        return Ok(lexical.into_iter().take(limit).collect());
+        if entity_hits.is_empty() {
+            return Ok(lexical.into_iter().take(limit).collect());
+        }
+        return Ok(weighted_rrf(&[(&lexical, weights.lexical), (&entity_hits, weights.entity)], weights.rrf_k, limit));
     };
     let (whole, para) = v.search_lists(catalog, query, pool)?;
     let lexical: Vec<Hit> = if weights.min_coverage > 0.0 {
@@ -302,6 +319,9 @@ pub fn hybrid_search_weighted(
     let mut lists: Vec<(&[Hit], f64)> = vec![(&lexical, weights.lexical), (&whole, weights.vector)];
     if weights.paragraph > 0.0 {
         lists.push((&para, weights.paragraph));
+    }
+    if !entity_hits.is_empty() {
+        lists.push((&entity_hits, weights.entity));
     }
     let fused = weighted_rrf(&lists, weights.rrf_k, limit);
     Ok(fused)

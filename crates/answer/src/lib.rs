@@ -11,7 +11,7 @@ mod text;
 use std::time::Instant;
 
 use knowzip_knowledge::{Catalog, CatalogError, GenerateRequest, Generator};
-use knowzip_retrieval::{hybrid_search_weighted, route, Hit, Plan, VectorSearchError, VectorSearcher};
+use knowzip_retrieval::{competing_facts, hybrid_search_weighted, route, summaries_for_query, Hit, Plan, QueryKind, VectorSearchError, VectorSearcher, FOUND_ENTITY, FOUND_KEYWORD};
 
 pub use citations::{display_text, extract_markers, validate, Citation, SentenceCheck, Support, Validation};
 pub use context::{assemble, Source};
@@ -100,7 +100,37 @@ pub fn ask(
         _ => question.to_string(),
     };
     let hits = hybrid_search_weighted(catalog, vectors, &query, plan.top_k, plan.weights)?;
-    let sources = assemble(catalog, &hits, opts.max_sources.map_or(plan.max_sources, |m| m.min(plan.max_sources)), opts.context_tokens, opts.neighbor_radius)?;
+    let max_sources = opts.max_sources.map_or(plan.max_sources, |m| m.min(plan.max_sources));
+    let mut sources = assemble(catalog, &hits, max_sources, opts.context_tokens, opts.neighbor_radius)?;
+    if plan.kind == QueryKind::Summary {
+        // "Summarize the incident report": lead with the stored summaries of the files it names.
+        // Their sentences are copied from the documents, so citations still verify against them.
+        let mut lead: Vec<Source> = Vec::new();
+        for sm in summaries_for_query(catalog, question, 2).map_err(|e| AskError::Generate(e.to_string()))? {
+            let mut text = sm.summary.clone();
+            if !sm.outline.is_empty() {
+                text.push_str(&format!("\nSections: {}.", sm.outline.join("; ")));
+            }
+            lead.push(Source {
+                n: 0,
+                path: sm.path.clone(),
+                location: knowzip_knowledge::Location::Document,
+                heading: sm.title.clone().map(|t| format!("summary of {t}")),
+                text,
+                chunk_ids: vec![],
+                found_by: FOUND_KEYWORD | FOUND_ENTITY,
+                rank: 0,
+            });
+        }
+        lead.extend(sources);
+        lead.truncate(max_sources.max(1));
+        for (i, s) in lead.iter_mut().enumerate() {
+            s.n = i + 1;
+        }
+        sources = lead;
+    }
+    // Competing statements anywhere in the archive about what the question asks.
+    let archive_conflicts: Vec<String> = competing_facts(catalog, question).map_err(|e| AskError::Generate(e.to_string()))?.iter().map(|c| c.describe()).collect();
     let timings = Timings { retrieve_ms: t0.elapsed().as_secs_f64() * 1000.0, ..Default::default() };
 
     let finish = |raw: String, text: String, abstained: bool, used_llm: bool, validation: Option<Validation>, evidence: Evidence, timings: Timings| Answer {
@@ -119,11 +149,11 @@ pub fn ask(
     };
 
     if sources.is_empty() {
-        let ev = assess_retrieval_only(question, &sources);
+        let ev = assess_retrieval_only(question, &sources, &archive_conflicts);
         return Ok(finish(String::new(), String::new(), true, false, None, ev, timings));
     }
     let Some(generator) = generator.filter(|_| plan.use_llm || opts.force_llm) else {
-        let ev = assess_retrieval_only(question, &sources);
+        let ev = assess_retrieval_only(question, &sources, &archive_conflicts);
         return Ok(finish(String::new(), String::new(), false, false, None, ev, timings));
     };
 
@@ -146,7 +176,7 @@ pub fn ask(
 
     let abstained = mentions_insufficient(&raw) || raw.trim().is_empty();
     let validation = validate(&raw, &sources);
-    let evidence = assess(question, abstained, &sources, &validation);
+    let evidence = assess(question, abstained, &sources, &validation, &archive_conflicts);
     let text = if abstained { String::new() } else { display_text(&raw, &validation) };
     Ok(finish(raw, text, abstained, true, Some(validation), evidence, timings))
 }

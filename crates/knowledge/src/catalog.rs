@@ -47,6 +47,24 @@ CREATE TABLE chunks(
   text TEXT NOT NULL, hash TEXT NOT NULL,
   byte_start INTEGER NOT NULL, byte_end INTEGER NOT NULL);
 CREATE INDEX chunks_file ON chunks(file_id, ordinal);
+CREATE TABLE summaries(
+  file_id INTEGER PRIMARY KEY REFERENCES files(id), title TEXT, summary TEXT NOT NULL,
+  outline TEXT NOT NULL, words INTEGER NOT NULL);
+CREATE TABLE entities(
+  id INTEGER PRIMARY KEY, kind TEXT NOT NULL, value TEXT NOT NULL, norm TEXT NOT NULL,
+  UNIQUE(kind, norm));
+CREATE INDEX entities_norm ON entities(norm);
+CREATE TABLE mentions(
+  entity_id INTEGER NOT NULL REFERENCES entities(id), chunk_id INTEGER NOT NULL REFERENCES chunks(id),
+  byte_start INTEGER NOT NULL, byte_end INTEGER NOT NULL);
+CREATE INDEX mentions_entity ON mentions(entity_id);
+CREATE INDEX mentions_chunk ON mentions(chunk_id);
+CREATE TABLE relations(
+  id INTEGER PRIMARY KEY, subject_id INTEGER NOT NULL REFERENCES entities(id), predicate TEXT NOT NULL,
+  object_id INTEGER REFERENCES entities(id), object_text TEXT NOT NULL,
+  chunk_id INTEGER NOT NULL REFERENCES chunks(id), evidence TEXT NOT NULL, basis TEXT NOT NULL);
+CREATE INDEX relations_subject ON relations(subject_id);
+CREATE INDEX relations_object ON relations(object_id);
 CREATE VIRTUAL TABLE chunks_fts USING fts5(
   text, heading, content='chunks', content_rowid='id',
   tokenize='unicode61 remove_diacritics 2');
@@ -144,6 +162,65 @@ impl Catalog {
         Ok(())
     }
 
+    // ----------------------------------------------- summaries and knowledge
+
+    pub fn set_summary(&self, file_id: i64, title: Option<&str>, summary: &str, outline: &[String], words: usize) -> Result<(), CatalogError> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO summaries(file_id, title, summary, outline, words) VALUES(?1,?2,?3,?4,?5)",
+            params![file_id, title, summary, serde_json::to_string(outline).expect("outline serializes"), words as i64],
+        )?;
+        Ok(())
+    }
+
+    /// Insert the entity if new and return its id. `norm` is the matching key.
+    pub fn entity(&self, kind: &str, value: &str, norm: &str) -> Result<i64, CatalogError> {
+        self.conn.execute("INSERT OR IGNORE INTO entities(kind, value, norm) VALUES(?1,?2,?3)", params![kind, value, norm])?;
+        Ok(self.conn.query_row("SELECT id FROM entities WHERE kind=?1 AND norm=?2", params![kind, norm], |r| r.get(0))?)
+    }
+
+    pub fn add_mention(&self, entity_id: i64, chunk_id: i64, byte_start: usize, byte_end: usize) -> Result<(), CatalogError> {
+        self.conn.execute("INSERT INTO mentions(entity_id, chunk_id, byte_start, byte_end) VALUES(?1,?2,?3,?4)", params![entity_id, chunk_id, byte_start as i64, byte_end as i64])?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_relation(&self, subject: i64, predicate: &str, object: Option<i64>, object_text: &str, chunk_id: i64, evidence: &str, basis: &str) -> Result<(), CatalogError> {
+        self.conn.execute(
+            "INSERT INTO relations(subject_id, predicate, object_id, object_text, chunk_id, evidence, basis) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+            params![subject, predicate, object, object_text, chunk_id, evidence, basis],
+        )?;
+        Ok(())
+    }
+
+    pub fn entity_count(&self) -> Result<usize, CatalogError> {
+        Ok(self.conn.query_row("SELECT COUNT(*) FROM entities", [], |r| r.get::<_, i64>(0))? as usize)
+    }
+
+    pub fn relation_count(&self) -> Result<usize, CatalogError> {
+        Ok(self.conn.query_row("SELECT COUNT(*) FROM relations", [], |r| r.get::<_, i64>(0))? as usize)
+    }
+
+    pub fn summary_for_path(&self, path: &str) -> Result<Option<FileSummary>, CatalogError> {
+        let mut st = self.conn.prepare(
+            "SELECT f.path, s.title, s.summary, s.outline, s.words FROM summaries s JOIN files f ON f.id = s.file_id WHERE f.path = ?1",
+        )?;
+        let mut rows = st.query([path])?;
+        match rows.next()? {
+            Some(r) => Ok(Some(summary_row(r)?)),
+            None => Ok(None),
+        }
+    }
+
+    pub fn summaries(&self) -> Result<Vec<FileSummary>, CatalogError> {
+        let mut st = self.conn.prepare("SELECT f.path, s.title, s.summary, s.outline, s.words FROM summaries s JOIN files f ON f.id = s.file_id ORDER BY f.path")?;
+        let mut rows = st.query([])?;
+        let mut out = vec![];
+        while let Some(r) = rows.next()? {
+            out.push(summary_row(r)?);
+        }
+        Ok(out)
+    }
+
     pub fn chunk_count(&self) -> Result<usize, CatalogError> {
         Ok(self.conn.query_row("SELECT COUNT(*) FROM chunks", [], |r| r.get::<_, i64>(0))? as usize)
     }
@@ -178,6 +255,26 @@ impl Catalog {
             None => Ok(None),
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileSummary {
+    pub path: String,
+    pub title: Option<String>,
+    pub summary: String,
+    pub outline: Vec<String>,
+    pub words: usize,
+}
+
+fn summary_row(r: &rusqlite::Row<'_>) -> Result<FileSummary, CatalogError> {
+    let outline: String = r.get(3)?;
+    Ok(FileSummary {
+        path: r.get(0)?,
+        title: r.get(1)?,
+        summary: r.get(2)?,
+        outline: serde_json::from_str(&outline).map_err(|e| CatalogError::Malformed(e.to_string()))?,
+        words: r.get::<_, i64>(4)? as usize,
+    })
 }
 
 pub fn row_to_chunk(r: &rusqlite::Row<'_>) -> Result<Chunk, CatalogError> {

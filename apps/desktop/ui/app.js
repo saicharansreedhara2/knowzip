@@ -224,7 +224,7 @@ function renderArchive() {
     h('span', { class: 'badge ' + badge[0] }, badge[1])));
 
   if (k.status === 'ready') {
-    root.append(h('p', { class: 'muted small' }, `${plural(k.documents, 'document', 'documents')} indexed · ${plural(k.chunks, 'passage', 'passages')} · `,
+    root.append(h('p', { class: 'muted small' }, `${plural(k.documents, 'document', 'documents')} indexed · ${plural(k.chunks, 'passage', 'passages')} · ${plural(k.entities || 0, 'name or date', 'names and dates')} · `,
       k.semantic.in_archive ? (k.semantic.available ? 'search by meaning is on' : 'search by meaning is off') : 'keyword search only', ' · ',
       h('button', { class: 'link', onclick: () => show('ask') }, 'Ask a question')));
     if (k.semantic.note) root.append(h('div', { class: 'banner warn small' }, k.semantic.note));
@@ -285,6 +285,7 @@ function drawPreview(pane) {
   const p = S.preview;
   if (!p) { pane.append(h('div', { class: 'card empty' }, 'Select a file to preview it.')); return; }
   pane.append(h('div', { class: 'card' }, h('div', { class: 'row spread' }, h('strong', { class: 'name' }, p.path), h('span', { class: 'muted small' }, fmtBytes(p.size))),
+    p.summary ? h('div', { class: 'banner small', 'aria-label': 'Summary' }, h('strong', {}, 'Summary: '), p.summary, p.outline && p.outline.length > 1 ? h('div', { class: 'muted' }, 'Sections: ' + p.outline.slice(0, 8).join(' · ')) : null) : null,
     p.kind === 'text' ? h('pre', { class: 'preview', tabindex: 0 }, p.text) : h('p', { class: 'muted' }, 'This file is not plain text, so there is no preview. It is still in the ZIP and extracts normally.'),
     p.truncated ? h('p', { class: 'small muted' }, 'Showing the first 200 KB.') : null));
 }

@@ -86,6 +86,7 @@ fn opens_plain_zip_and_previews_files_safely() {
     assert_eq!(c.settings().recent.len(), 1);
 
     assert_eq!(c.preview("b.txt").unwrap().text, "second");
+    assert!(c.preview("b.txt").unwrap().summary.is_none(), "no index, so no stored summary");
     let bin = c.preview("data.bin").unwrap();
     assert_eq!((bin.kind.as_str(), bin.text.as_str()), ("binary", ""));
     assert!(c.preview("../../etc/passwd").is_err(), "only entries of the open archive can be previewed");
@@ -154,6 +155,10 @@ fn keyword_search_and_modes() {
     let d = tempdir().unwrap();
     let c = core_in(d.path());
     c.create_archive(&sample_folder(d.path()), &d.path().join("k.zip"), false, &mut |_| {}, &nocancel()).unwrap();
+    let pv = c.preview("sub/notes.md").unwrap();
+    assert!(pv.summary.as_deref().unwrap().contains("quokka"), "stored summary comes with the preview: {pv:?}");
+    assert_eq!(pv.outline, ["Quokkas"]);
+    assert!(c.open_archive(&d.path().join("k.zip")).unwrap().knowledge.entities > 0);
     let hits = c.search("quokka island", "keyword", 5).unwrap();
     assert_eq!(hits[0].path, "sub/notes.md");
     assert!(hits[0].snippet.contains("[quokka]") || hits[0].snippet.contains("[Island]") || hits[0].snippet.contains("[island]"));

@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 
-use knowzip_retrieval::{content_terms, term_coverage, FOUND_KEYWORD, FOUND_PARAGRAPH, FOUND_VECTOR};
+use knowzip_retrieval::{content_terms, term_coverage, FOUND_ENTITY, FOUND_KEYWORD, FOUND_PARAGRAPH, FOUND_VECTOR};
 
 use crate::{
     citations::{Support, Validation},
@@ -52,9 +52,9 @@ pub struct Evidence {
 fn rankers(found_by: u8) -> f64 {
     let n = [FOUND_KEYWORD, FOUND_VECTOR, FOUND_PARAGRAPH].iter().filter(|b| found_by & **b != 0).count();
     // Keyword and vector are the two independent signals; paragraph is a refinement of vector.
-    let independent = usize::from(found_by & FOUND_KEYWORD != 0) + usize::from(found_by & (FOUND_VECTOR | FOUND_PARAGRAPH) != 0);
+    let independent = usize::from(found_by & FOUND_KEYWORD != 0) + usize::from(found_by & (FOUND_VECTOR | FOUND_PARAGRAPH) != 0) + usize::from(found_by & FOUND_ENTITY != 0);
     let _ = n;
-    independent as f64 / 2.0
+    (independent as f64 / 2.0).min(1.0)
 }
 
 /// Pairs of passages from different sources that talk about the same thing
@@ -102,7 +102,9 @@ fn find_conflicts(cited: &[&Source], all: &[Source]) -> Vec<String> {
     out
 }
 
-pub fn assess(question: &str, abstained: bool, sources: &[Source], v: &Validation) -> Evidence {
+/// `archive_conflicts` are competing statements found anywhere in the archive
+/// (see `retrieval::competing_facts`), whether or not they were retrieved.
+pub fn assess(question: &str, abstained: bool, sources: &[Source], v: &Validation, archive_conflicts: &[String]) -> Evidence {
     let mut reasons = Vec::new();
     let cited_ok: HashSet<usize> = v
         .sentences
@@ -121,7 +123,12 @@ pub fn assess(question: &str, abstained: bool, sources: &[Source], v: &Validatio
     let coverage = if v.claims == 0 { 0.0 } else { v.supported_claims as f64 / v.claims as f64 };
     let validity = v.validity();
     let files: HashSet<&str> = cited.iter().map(|s| s.path.as_str()).collect();
-    let conflicts = find_conflicts(&cited, sources);
+    let mut conflicts = find_conflicts(&cited, sources);
+    for c in archive_conflicts {
+        if !conflicts.contains(c) {
+            conflicts.push(c.clone());
+        }
+    }
 
     // Ambiguity: several different files each cover most of the question's
     // wording, yet the answer leans on just one of them.
@@ -177,6 +184,14 @@ pub fn assess(question: &str, abstained: bool, sources: &[Source], v: &Validatio
                 for c in s.citations.iter().filter(|c| c.support == Support::Supported) {
                     answer_side.push_str(c.passage.as_deref().unwrap_or(""));
                     answer_side.push(' ');
+                    // A question may name the document ("the incident report"), so the
+                    // cited file's name and title count as part of what the answer is about.
+                    if let Some(src) = sources.iter().find(|x| x.n == c.source) {
+                        answer_side.push_str(&src.path.replace(['/', '.', '_', '-'], " "));
+                        answer_side.push(' ');
+                        answer_side.push_str(src.heading.as_deref().unwrap_or(""));
+                        answer_side.push(' ');
+                    }
                 }
             }
             q.is_empty() || !q.is_disjoint(&stemmed_set(&answer_side))
@@ -199,20 +214,25 @@ pub fn assess(question: &str, abstained: bool, sources: &[Source], v: &Validatio
 
 /// Evidence for results shown without a generated answer (keyword and exact
 /// lookups): based only on retrieval, and labelled as such.
-pub fn assess_retrieval_only(question: &str, sources: &[Source]) -> Evidence {
+pub fn assess_retrieval_only(question: &str, sources: &[Source], archive_conflicts: &[String]) -> Evidence {
     let terms = content_terms(question);
     let best = sources.iter().map(|s| (term_coverage(&terms, &s.text), rankers(s.found_by))).fold((0.0, 0.0), |a, b| (f64::max(a.0, b.0), f64::max(a.1, b.1)));
     let level = if sources.is_empty() {
         Level::Insufficient
+    } else if !archive_conflicts.is_empty() {
+        Level::Weak
     } else if best.0 >= 0.99 && best.1 >= 0.5 {
         Level::Moderate
     } else {
         Level::Weak
     };
-    let reasons = vec![if sources.is_empty() {
+    let mut reasons = vec![if sources.is_empty() {
         "nothing matched".to_string()
     } else {
         format!("passages returned without a generated answer; best passage contains {:.0}% of your search terms", best.0 * 100.0)
     }];
-    Evidence { level, reasons, relevance: 0.5 * best.0 + 0.5 * best.1, coverage: 0.0, citation_validity: 0.0, sources_agreeing: sources.iter().map(|s| s.path.as_str()).collect::<HashSet<_>>().len(), conflicts: vec![], ambiguous: false }
+    if !archive_conflicts.is_empty() {
+        reasons.push("another retrieved source gives a different figure for the same statement".to_string());
+    }
+    Evidence { level, reasons, relevance: 0.5 * best.0 + 0.5 * best.1, coverage: 0.0, citation_validity: 0.0, sources_agreeing: sources.iter().map(|s| s.path.as_str()).collect::<HashSet<_>>().len(), conflicts: archive_conflicts.to_vec(), ambiguous: false }
 }

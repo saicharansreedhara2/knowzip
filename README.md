@@ -13,7 +13,8 @@ Spec: `docs/spec.txt` (original RTF in `docs/KnowZip-spec.rtf`).
 - Phase 4 (model manager): hardware detection, verified model catalogue, memory-aware recommendations, consent-gated resumable checksum-verified downloads, offline bundles, GGUF import. See `docs/model-management.md`.
 - Native llama.cpp backend (Metal on macOS) behind the `llama`/`metal` features.
 - Desktop app (Tauri 2, vanilla UI): open/create/index ZIPs, browse and search, cited answers with evidence ratings, model manager, settings. See `docs/desktop.md`.
-- Next: summaries/entities, RTF/other extractors, then Phase 3 (query router, LLM generation, citation validation, evidence confidence).
+- Summaries, entities, relations (catalog index version 2), entity retrieval, archive-wide conflict detection, RTF extractor, PDF header/footer removal. Findings in `docs/evaluation.md`.
+- Next:, RTF/other extractors, then Phase 3 (query router, LLM generation, citation validation, evidence confidence).
 
 ## Embedding model (not in the repo)
 Models are cached globally, never inside archives. Dev setup used `~/.cache/knowzip/models/multilingual-e5-small-int8/` (model.onnx, tokenizer.json, config.json from Xenova/multilingual-e5-small, a quantized export of the MIT-licensed intfloat/multilingual-e5-small; SHA-256 of model.onnx `f80102d3...c193`). Override with `--model-dir` or `KNOWZIP_MODEL_DIR`. Tests that need the model skip themselves when it is absent.

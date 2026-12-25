@@ -128,6 +128,8 @@ impl Core {
             problems: vec![],
             documents: 0,
             chunks: 0,
+            entities: 0,
+            relations: 0,
             semantic: SemanticDto { in_archive: false, model: None, available: false, note: None },
             unsupported: vec![],
         };
@@ -146,6 +148,8 @@ impl Core {
                 knowledge.status = "ready".into();
                 knowledge.documents = m.document_count;
                 knowledge.chunks = m.chunk_count;
+                knowledge.entities = m.entity_count;
+                knowledge.relations = m.relation_count;
                 knowledge.unsupported = m.unsupported.iter().map(|u| UnsupportedDto { path: u.path.clone(), reason: u.reason.clone() }).collect();
                 catalog = Some(Mutex::new(Catalog::open_from_archive(path, &limits).map_err(err)?));
                 if let Some(e) = &m.embedding {
@@ -193,6 +197,10 @@ impl Core {
         let s = self.session()?;
         let meta = s.dto.entries.iter().find(|e| e.path == entry).ok_or("that file is not in the archive")?;
         let (bytes, truncated) = read_entry_prefix(&s.path, entry, MAX).map_err(err)?;
+        let stored = match &s.catalog {
+            Some(c) => c.lock().unwrap().summary_for_path(entry).map_err(err)?,
+            None => None,
+        };
         let is_text = !bytes.contains(&0) && (std::str::from_utf8(&bytes).is_ok() || std::str::from_utf8(&bytes[..bytes.len().saturating_sub(3)]).is_ok());
         Ok(PreviewDto {
             path: entry.to_string(),
@@ -200,6 +208,8 @@ impl Core {
             kind: if is_text { "text" } else { "binary" }.into(),
             text: if is_text { String::from_utf8_lossy(&bytes).into_owned() } else { String::new() },
             truncated,
+            summary: stored.as_ref().map(|x| x.summary.clone()).filter(|x| !x.is_empty()),
+            outline: stored.map(|x| x.outline).unwrap_or_default(),
         })
     }
 

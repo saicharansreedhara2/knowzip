@@ -158,6 +158,8 @@ enum Cmd {
         #[arg(long)]
         force_llm: bool,
     },
+    /// Print the stored summary of each indexed file (or one file)
+    Summary { zip: PathBuf, file: Option<String> },
     /// Show archive contents and knowledge-layer status
     Info { zip: PathBuf },
     /// Verify the knowledge layer (--full also re-hashes original files)
@@ -437,14 +439,33 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             }
             let _ = Level::Strong;
         }
+        Cmd::Summary { zip, file } => {
+            if !matches!(verify(&zip, Depth::Quick, &limits)?, Status::Valid(_)) {
+                return Err("archive has no valid knowledge layer (run `knowzip index` first)".into());
+            }
+            let cat = Catalog::open_from_archive(&zip, &limits)?;
+            let all = match &file {
+                Some(f) => cat.summary_for_path(f)?.into_iter().collect(),
+                None => cat.summaries()?,
+            };
+            if all.is_empty() {
+                println!("No summaries found.");
+            }
+            for s in all {
+                println!("{}  ({} words)\n  {}", s.path, s.words, s.summary);
+                if s.outline.len() > 1 {
+                    println!("  Sections: {}", s.outline.join(" · "));
+                }
+            }
+        }
         Cmd::Info { zip } => {
             let info = inspect(&zip, &limits)?;
             println!("{} files, {} bytes uncompressed", info.file_count, info.total_size);
             match verify(&zip, Depth::Quick, &limits)? {
                 Status::NoKnowledgeLayer => println!("Knowledge layer: none (plain ZIP)"),
                 Status::Valid(m) => println!(
-                    "Knowledge layer: valid (format v{}, {} documents, {} chunks, id {}, embeddings: {})",
-                    m.format_version, m.document_count, m.chunk_count, m.archive_id,
+                    "Knowledge layer: valid (format v{}, {} documents, {} chunks, {} entities, {} relations, id {}, embeddings: {})",
+                    m.format_version, m.document_count, m.chunk_count, m.entity_count, m.relation_count, m.archive_id,
                     m.embedding.as_ref().map_or("none".to_string(), |e| format!("{} {}d", e.model, e.dimensions))
                 ),
                 Status::Incompatible(r) => println!("Knowledge layer: incompatible ({r})"),

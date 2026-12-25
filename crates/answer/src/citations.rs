@@ -156,8 +156,20 @@ fn clause_supported(clause: &str, srcs: &[&Source]) -> bool {
         return true; // nothing checkable ("Yes.")
     }
     for src in srcs {
+        // A sentence under "Project Tern" is about Project Tern even if the name
+        // appears only in the heading (the model is shown that heading too).
+        let mut context = String::new();
+        if let Some(h) = &src.heading {
+            context.push_str(h);
+        }
+        if let knowzip_knowledge::Location::Section { path } = &src.location {
+            context.push(' ');
+            context.push_str(path);
+        }
+        let context_words = word_set(&context);
         for unit in sentences(&src.text) {
-            let words = word_set(&unit);
+            let mut words = word_set(&unit);
+            words.extend(context_words.iter().cloned());
             let unit_nums: HashSet<String> = numbers(&unit).into_iter().collect();
             if !nums.iter().all(|n| unit_nums.contains(n)) || !proper.iter().all(|p| words.contains(p)) {
                 continue;

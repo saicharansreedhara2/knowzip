@@ -10,6 +10,12 @@
 6. **Validate citations**: every `[S#]` must name a real source, every number in the claim must appear in the cited source (formats like `40,000`, `40 000`, `0,30` are normalized), and the claim's wording must overlap the source unless numbers anchor it (so an English answer about a Spanish source still verifies). Markers to unknown sources are removed from the displayed text and unsupported ones are shown as `[S2?]`. Each verified citation carries the best matching passage from the source.
 7. **Assess evidence** (not vector similarity, not the model's own confidence): Strong / Moderate / Weak / Insufficient from citation validity, share of claims that are supported, how much of the question's wording the cited passages contain together with how many independent retrievers found them, conflicting numbers across sources, and ambiguity (several files match the question equally well).
 
+## Verification details added after measurement
+- A claim is verified against a single sentence or row, in the context of the section heading above it (a line "Owner: Priya Raman" under "# Project Tern" supports "Project Tern is led by Priya Raman").
+- Echoed source headers are ignored; a claim that shares nothing with the question's wording (including the cited file's name and title) is capped at Weak.
+- Competing statements anywhere in the archive about the entity and relation asked about downgrade the evidence to Weak and are listed with their files.
+- "Summarize the X report" leads with the stored summary of the file that X names, as a source whose sentences are copied from the document.
+
 ## Known limits
 - Number words ("twenty-five") are not parsed; only digits are checked.
 - A claim in a different language than its source with no numbers cannot be verified by wording and is marked unsupported.
