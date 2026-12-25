@@ -32,5 +32,14 @@ Memory need = weights + KV cache (`2 x layers x kv_heads x head_dim x 2 bytes x 
 ## Offline installation and imports
 `export-bundle` copies verified models to a folder; `import-bundle` re-verifies every file against the catalogue (not the bundle's own claims) and refuses anything not in the catalogue. Imported GGUF files are checked for the GGUF header only; they are labelled license `unknown` and never presented as verified.
 
+## Running models
+Two interchangeable generation backends sit behind the `Generator` trait:
+- **Native llama.cpp** (in-process, no server): build with `cargo build --release --features metal -p knowzip-cli` on macOS (Metal GPU) or `--features llama` elsewhere (CPU; CUDA/Vulkan builds are a later step). Needs `cmake` and a C++ toolchain. Use `knowzip ask archive.zip "question" --gguf model.gguf`, or select a model once with `knowzip models use <id>` and omit `--gguf`. The model's own chat template is applied; thinking models (Qwen3) get an empty think block so they answer directly. Text streams token by token, partial UTF-8 characters are reassembled, and returning `false` from the callback cancels. One request runs at a time per loaded model.
+- **Ollama / OpenAI-compatible servers**: `--backend ollama` (default if no native model is selected), loopback addresses only unless remote use is explicitly allowed in code.
+
+Measured on an M1 MacBook Air (8 GB) with qwen3:0.6b Q4: model load 0.49 s warm, about 47 tokens/s with Metal; CPU-only load 2.2 s and about 31 tokens/s on the same prompt. The first run on a Mac pays about 18 s once for Metal shader compilation (the OS caches it afterwards), so the first-launch screen should say so.
+
+The `llama-cpp-2` binding is pinned to an exact version (0.1.161); it is pre-1.0 with frequent API changes, and the crate says plainly that it is not memory-safe against misuse, so all access goes through the single wrapper in `crates/inference/src/llama.rs`.
+
 ## Not done yet
-Generation currently runs through Ollama or an OpenAI-compatible local server. Downloaded GGUF files are not loaded by KnowZIP itself until the native llama.cpp backend lands (it needs cmake and a C++ toolchain).
+CUDA/Vulkan/DirectML builds of the native backend and the Core ML bridge for embeddings (Phase 6); loading GGUF models from the catalogue's own folder layout is done, but nothing yet downloads a model automatically on first run.

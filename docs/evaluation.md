@@ -48,3 +48,19 @@ Lessons: (1) a citation check that only asks "does this number appear somewhere 
 | 5 | 60% | 11/13 | 1.01 s |
 
 3 is the default for ordinary questions: fewer sources give conflict detection fewer competing documents to compare against, more sources add latency and wrong "Moderate" answers without improving accuracy. Summary and multi-document queries still use more.
+
+### Native llama.cpp backend (same qwen3:0.6b file, in-process, Metal)
+Accuracy is the same as through Ollama (60% correct, 20% wrong answers, 20% wrongly abstained) and answers are faster: first token about 0.5 s, full answer about 1.0 s on average (M1 MacBook Air, 8 GB), versus 0.6 s / 1.5 s through Ollama.
+
+Calibration needed two more fixes that the native run exposed (it produced slightly different wording than Ollama and surfaced new failure modes):
+1. **Echoed source headers** (`file: x.docx | section ...`) were judged as unsupported claims and dragged correct answers down to Weak. They are now ignored.
+2. **True but off-topic copy-paste.** A small model sometimes pastes verbatim source text that is unrelated to the question (CSV rows for a football question; "a quarterly drill will be introduced" for a question about receipts). The text really is in the source, so citation checks pass, but it is not an answer. Evidence is now capped at Weak when neither the answer nor its supporting passage contains any content word of the question (light stemming, so "connection" matches "connect"). Before: 3 wrong answers rated Strong/Moderate and 1 unanswerable question answered with Moderate evidence. After: **Strong 13/13 and Moderate 11/11 correct, 0 unanswerable questions answered with Moderate or better.**
+
+| Evidence level | Correct | Incorrect |
+|---|---|---|
+| Strong | 13 | 0 |
+| Moderate | 11 | 0 |
+| Weak | 19 | 12 |
+| Insufficient | 17 | 28 |
+
+Limits: the topicality check is lexical, so a wrong answer that happens to share one word with the question can still pass; and a correct answer with no shared wording is shown as Weak. Treat Strong/Moderate as a floor on reliability for this model and corpus, not a guarantee.

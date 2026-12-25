@@ -21,3 +21,9 @@ knowzip-model-manager = { version = "0.1.0", path = "../../crates/model-manager"
 knowzip-retrieval = { version = "0.1.0", path = "../../crates/retrieval" }
 knowzip-verifier = { version = "0.1.0", path = "../../crates/verifier" }
 serde_json = "1.0.157"
+
+[features]
+# In-process llama.cpp generation (needs cmake and a C++ toolchain).
+llama = ["knowzip-inference/llama"]
+# Apple GPU acceleration for llama.cpp.
+metal = ["llama", "knowzip-inference/metal"]

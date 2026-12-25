@@ -57,6 +57,9 @@ struct Args {
     /// Local model for --answers
     #[arg(long, default_value = "qwen3:0.6b")]
     model: String,
+    /// Run this GGUF in-process instead of using Ollama (needs --features metal or llama)
+    #[arg(long)]
+    gguf: Option<PathBuf>,
     /// Sources shown to the model in --answers mode
     #[arg(long)]
     max_sources: Option<usize>,
@@ -353,10 +356,21 @@ fn answer_eval(
     cat: &Catalog,
     searcher: Option<&VectorSearcher<'_>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let generator = HttpGenerator::ollama(&args.model);
-    if !generator.is_available() {
-        return Err("no local model server: start Ollama (`ollama serve`) and pull the model".into());
+    let http = HttpGenerator::ollama(&args.model);
+    let native: Option<Box<dyn knowzip_knowledge::Generator>> = match &args.gguf {
+        #[cfg(feature = "llama")]
+        Some(p) => Some(Box::new(knowzip_inference::LlamaGenerator::load(p, knowzip_inference::LlamaOptions::default())?)),
+        #[cfg(not(feature = "llama"))]
+        Some(_) => return Err("this build has no native backend; rebuild with --features metal".into()),
+        None => None,
+    };
+    if native.is_none() && !http.is_available() {
+        return Err("no local model server: start Ollama (`ollama serve`) and pull the model, or pass --gguf".into());
     }
+    let generator: &dyn knowzip_knowledge::Generator = match &native {
+        Some(n) => n.as_ref(),
+        None => &http,
+    };
     let style = if args.prompt == "direct" { knowzip_answer::PromptStyle::Direct } else { knowzip_answer::PromptStyle::Strict };
     let opts = AskOptions { force_llm: true, max_sources: args.max_sources, prompt: style, neighbor_radius: args.radius, ..Default::default() };
     let n = if args.answer_limit == 0 { questions.len() } else { args.answer_limit.min(questions.len()) };
@@ -368,7 +382,7 @@ fn answer_eval(
     let (mut cit_total, mut cit_valid) = (0, 0);
     let mut bad = vec![];
     for q in questions.iter().take(n) {
-        let ans = ask(cat, searcher, Some(&generator), &q.text, &opts, &mut |_| true)?;
+        let ans = ask(cat, searcher, Some(generator), &q.text, &opts, &mut |_| true)?;
         let level = ans.evidence.level;
         if let Some(t) = ans.timings.first_token_ms {
             ttft.push(t);

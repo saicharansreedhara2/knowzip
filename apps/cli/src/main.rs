@@ -38,6 +38,35 @@ fn load_embedder(opt: &Option<PathBuf>) -> Result<E5Embedder, Box<dyn std::error
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Backend {
+    /// Native llama.cpp if a model is selected, otherwise Ollama
+    Auto,
+    Native,
+    Ollama,
+}
+
+/// Load the native llama.cpp backend for `--gguf` or the active model.
+#[cfg(feature = "llama")]
+fn load_native(gguf: &Option<PathBuf>) -> Result<Option<Box<dyn knowzip_knowledge::Generator>>, Box<dyn std::error::Error>> {
+    let path = match gguf {
+        Some(p) => Some(p.clone()),
+        None => {
+            let store = mm::ModelStore::new(mm::default_root());
+            let catalog = mm::Catalog::builtin();
+            store.active(mm::Kind::Generation).and_then(|id| store.primary_file(&catalog, &id))
+        }
+    };
+    let Some(path) = path else { return Ok(None) };
+    eprintln!("Loading {} (the first run on a Mac compiles GPU shaders, which can take about 20 seconds)", path.display());
+    Ok(Some(Box::new(knowzip_inference::LlamaGenerator::load(&path, knowzip_inference::LlamaOptions::default())?)))
+}
+
+#[cfg(not(feature = "llama"))]
+fn load_native(_gguf: &Option<PathBuf>) -> Result<Option<Box<dyn knowzip_knowledge::Generator>>, Box<dyn std::error::Error>> {
+    Ok(None)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum Mode {
     Hybrid,
     Keyword,
@@ -110,6 +139,12 @@ enum Cmd {
         /// Local model name (Ollama)
         #[arg(long, default_value = "qwen3:0.6b")]
         model: String,
+        /// Run this GGUF file in-process (needs a build with --features llama or metal)
+        #[arg(long)]
+        gguf: Option<PathBuf>,
+        /// Which generation backend to use
+        #[arg(long, value_enum, default_value_t = Backend::Auto)]
+        backend: Backend,
         /// Local inference server (Ollama by default)
         #[arg(long, default_value = "http://127.0.0.1:11434")]
         endpoint: String,
@@ -322,7 +357,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             let stats = run_build(|opts, reg, cancel, prog| index_existing_zip(&zip, &out, opts, reg, e, cancel, prog))?;
             report(&out, &stats);
         }
-        Cmd::Ask { zip, question, model, endpoint, openai_compatible, retrieval_only, force_llm } => {
+        Cmd::Ask { zip, question, model, gguf, backend, endpoint, openai_compatible, retrieval_only, force_llm } => {
             let status = verify(&zip, Depth::Quick, &limits)?;
             let Status::Valid(manifest) = &status else {
                 return Err("archive has no valid knowledge layer (run `knowzip index` first)".into());
@@ -333,18 +368,31 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 Some(e) => Some(VectorSearcher::open(&zip, &limits, e)?),
                 None => None,
             };
-            let generator = if openai_compatible {
+            let native = if retrieval_only || backend == Backend::Ollama { None } else { load_native(&gguf)? };
+            if backend == Backend::Native && native.is_none() && !retrieval_only {
+                return Err(if cfg!(feature = "llama") {
+                    "no model selected: pass --gguf FILE or run `knowzip models use <id>`".into()
+                } else {
+                    "this build has no native backend; rebuild with `cargo build --release --features metal -p knowzip-cli` (macOS) or `--features llama`".into()
+                });
+            }
+            let http = if openai_compatible {
                 HttpGenerator::openai_compatible(&endpoint, &model)
             } else {
                 HttpGenerator::ollama(&model).with_base_url(&endpoint)
             };
-            let use_model = !retrieval_only && generator.is_available();
-            if !retrieval_only && !use_model {
-                eprintln!("note: no local model server at {endpoint}; showing passages only (start Ollama and try again)");
-            }
+            let generator: Option<&dyn knowzip_knowledge::Generator> = match (&native, retrieval_only) {
+                (_, true) => None,
+                (Some(n), _) => Some(n.as_ref()),
+                (None, _) if http.is_available() => Some(&http),
+                (None, _) => {
+                    eprintln!("note: no model available (no native model selected and no local server at {endpoint}); showing passages only");
+                    None
+                }
+            };
             let opts = AskOptions { force_llm, ..Default::default() };
             let mut printed = false;
-            let ans = ask(&cat, searcher.as_ref(), use_model.then_some(&generator as &dyn knowzip_knowledge::Generator), &question, &opts, &mut |t| {
+            let ans = ask(&cat, searcher.as_ref(), generator, &question, &opts, &mut |t| {
                 print!("{t}");
                 printed = true;
                 use std::io::Write;

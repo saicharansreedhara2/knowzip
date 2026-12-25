@@ -22,3 +22,7 @@ lopdf = "0.48.0"
 serde_json = "1.0.157"
 tempfile = "3.27.0"
 zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
+
+[features]
+llama = ["knowzip-inference/llama"]
+metal = ["llama", "knowzip-inference/metal"]

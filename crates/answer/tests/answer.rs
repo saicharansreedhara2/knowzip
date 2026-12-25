@@ -103,6 +103,18 @@ fn numbers_anchor_cross_language_answers() {
 }
 
 #[test]
+fn echoed_source_headers_are_not_claims() {
+    // regression: a small model began its reply with the prompt's source header
+    let s = vec![src(1, "hr-policy.docx", "New parents may take 16 weeks of parental leave.")];
+    let raw = "file: hr-policy.docx | section \"People Policy > Time away\" [S1]. New parents may take 16 weeks of parental leave [S1].";
+    let v = validate(raw, &s);
+    assert_eq!((v.claims, v.supported_claims, v.total_citations, v.valid_citations), (1, 1, 1, 1), "{v:?}");
+    assert_eq!(assess("How many weeks of parental leave?", false, &s, &v).level, Level::Strong);
+    let shown = display_text(raw, &v);
+    assert_eq!(shown, "New parents may take 16 weeks of parental leave [S1].", "{shown}");
+}
+
+#[test]
 fn display_text_flags_unverifiable_markers() {
     let sources = vec![src(1, "a.txt", "Alpha is 5 meters long."), src(2, "b.txt", "Unrelated content about gardens.")];
     let raw = "Alpha is 5 meters long [S1]. Alpha is 9 meters wide [S2]. Beta is cool [S7].";
@@ -201,6 +213,30 @@ fn different_entities_are_not_conflicts() {
     let s = vec![src(1, "a.txt", "The notice period is 60 days."), src(2, "b.txt", "The notice period is 30 days.")];
     let v = validate("The notice period is 60 days [S1]. The notice period is 30 days [S2].", &s);
     assert!(!assess("How long is the notice period?", false, &s, &v).conflicts.is_empty());
+}
+
+#[test]
+fn true_but_off_topic_copy_paste_is_not_strong_evidence() {
+    // regression: models sometimes paste verbatim (true) source text that does not answer the question
+    let s = vec![
+        src(1, "customers.csv", "Row 1: company: Harbor Analytics | city: Lisbon | contract_value: 20000 | renewal_month: January"),
+        src(2, "incident-report.pdf", "A quarterly drill of the on-call rotation will be introduced."),
+    ];
+    let v = validate("Row 1: company: Harbor Analytics | city: Lisbon | contract_value: 20000 | renewal_month: January [S1].", &s);
+    assert_eq!(v.valid_citations, 1, "the text IS in the source");
+    let e = assess("Who won the football match last Sunday?", false, &s, &v);
+    assert_eq!(e.level, Level::Weak, "{e:?}");
+    assert!(e.reasons.iter().any(|r| r.contains("shares nothing")));
+    let v = validate("A quarterly drill of the on-call rotation will be introduced [S2].", &s);
+    assert_eq!(assess("How soon after returning must receipts be handed in?", false, &s, &v).level, Level::Weak);
+    // stemming: "connection" in the question matches "connect" in the answer
+    let s = vec![src(1, "api.json", "service.timeouts.connect_ms: 2500")];
+    let v = validate("service.timeouts.connect_ms: 2500 [S1]", &s);
+    assert_ne!(assess("How long do we wait to establish a connection?", false, &s, &v).level, Level::Weak);
+    // and a correct paraphrase stays strong
+    let s = vec![src(1, "hr.docx", "New parents may take 16 weeks of parental leave.")];
+    let v = validate("New parents may take 16 weeks of parental leave [S1].", &s);
+    assert_eq!(assess("How many weeks off do new parents get?", false, &s, &v).level, Level::Strong);
 }
 
 #[test]

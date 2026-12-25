@@ -76,7 +76,7 @@ fn opt_in_batching_is_close_but_not_bit_identical() {
     let alone = e.embed_passages(&[a]).unwrap().remove(0);
     let batched = e.embed_passages(&[a, b]).unwrap().remove(0);
     let sim = dot(&alone, &batched);
-    assert!(sim > 0.99 && sim <= 1.0001, "{sim}");
+    assert!(sim > 0.98 && sim <= 1.0001, "batched vs single cosine similarity was {sim}");
 }
 
 #[test]

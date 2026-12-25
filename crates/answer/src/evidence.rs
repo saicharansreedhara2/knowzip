@@ -9,7 +9,7 @@ use knowzip_retrieval::{content_terms, term_coverage, FOUND_KEYWORD, FOUND_PARAG
 
 use crate::{
     citations::{Support, Validation},
-    text::{numbers, sentences},
+    text::{numbers, sentences, stem, stemmed_set},
     Source,
 };
 
@@ -165,6 +165,24 @@ pub fn assess(question: &str, abstained: bool, sources: &[Source], v: &Validatio
         }
         if relevance < 0.4 {
             downgrade(Level::Moderate, "the cited passages share little wording with the question".into());
+        }
+        // Topicality: a true statement copied from a source is still not an
+        // answer if it shares nothing with the question.
+        let on_topic = {
+            let q: HashSet<String> = terms.iter().map(|t| stem(t)).collect();
+            let mut answer_side = String::new();
+            for s in v.sentences.iter().filter(|s| s.is_claim && s.supported()) {
+                answer_side.push_str(&s.text);
+                answer_side.push(' ');
+                for c in s.citations.iter().filter(|c| c.support == Support::Supported) {
+                    answer_side.push_str(c.passage.as_deref().unwrap_or(""));
+                    answer_side.push(' ');
+                }
+            }
+            q.is_empty() || !q.is_disjoint(&stemmed_set(&answer_side))
+        };
+        if !on_topic {
+            downgrade(Level::Weak, "the answer shares nothing with the question's wording; it may not answer it".into());
         }
         if !conflicts.is_empty() {
             downgrade(Level::Weak, "another retrieved source gives a different figure for the same statement".into());

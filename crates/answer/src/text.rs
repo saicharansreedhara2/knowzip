@@ -89,3 +89,22 @@ pub fn sentences(s: &str) -> Vec<String> {
     }
     out.into_iter().map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()
 }
+
+/// Crude suffix stripping so "connection" matches "connect" and "weeks"
+/// matches "week". Deliberately simple and language-agnostic: it only ever
+/// trims, so unrelated words do not collide.
+pub fn stem(w: &str) -> String {
+    let w = w.to_lowercase();
+    for suf in ["ations", "ation", "ings", "ing", "ions", "ion", "ies", "es", "ed", "ly", "s"] {
+        if let Some(base) = w.strip_suffix(suf) {
+            if base.chars().count() >= 4 {
+                return base.to_string();
+            }
+        }
+    }
+    w
+}
+
+pub fn stemmed_set(s: &str) -> HashSet<String> {
+    words(s).iter().map(|w| stem(w)).collect()
+}

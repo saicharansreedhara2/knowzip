@@ -188,12 +188,12 @@ fn source_backs_some_clause(claim: &str, src: &Source) -> bool {
     clauses(claim).iter().any(|c| (!numbers(c).is_empty() || !content_terms(c).is_empty()) && clause_supported(c, &[src]))
 }
 
-pub fn validate(answer: &str, sources: &[Source]) -> Validation {
-    let mut v = Validation::default();
-    let mut raw = sentences(answer);
-    // A sentence that is only markers belongs to the previous sentence.
+/// Sentences of the answer, with marker-only fragments attached to the
+/// previous sentence and echoed source headers ("file: x.docx | section ...")
+/// dropped: they repeat the prompt, they are not claims.
+fn answer_sentences(answer: &str) -> Vec<String> {
     let mut merged: Vec<String> = Vec::new();
-    for s in raw.drain(..) {
+    for s in sentences(answer) {
         let (text, _) = extract_markers(&s);
         if text.is_empty() {
             if let Some(last) = merged.last_mut() {
@@ -202,8 +202,19 @@ pub fn validate(answer: &str, sources: &[Source]) -> Validation {
                 continue;
             }
         }
+        let lower = text.to_lowercase();
+        let echoes_header = lower.starts_with("file:") || (lower.contains("file: ") && lower.contains(" | "));
+        if echoes_header {
+            continue;
+        }
         merged.push(s);
     }
+    merged
+}
+
+pub fn validate(answer: &str, sources: &[Source]) -> Validation {
+    let mut v = Validation::default();
+    let merged = answer_sentences(answer);
     for s in merged {
         let (text, ids) = extract_markers(&s);
         let claim = is_claim(&text);
@@ -274,24 +285,10 @@ pub fn validate(answer: &str, sources: &[Source]) -> Validation {
 /// unknown sources are removed and unsupported ones are marked `[S2?]`.
 pub fn display_text(answer: &str, v: &Validation) -> String {
     let mut out = String::new();
-    let mut sentence_ix = 0;
-    let mut merged_raw = sentences(answer);
-    let mut merged: Vec<String> = Vec::new();
-    for s in merged_raw.drain(..) {
-        let (text, _) = extract_markers(&s);
-        if text.is_empty() {
-            if let Some(last) = merged.last_mut() {
-                last.push(' ');
-                last.push_str(&s);
-                continue;
-            }
-        }
-        merged.push(s);
-    }
-    for s in merged {
+    let merged = answer_sentences(answer);
+    for (sentence_ix, s) in merged.into_iter().enumerate() {
         let (text, _) = extract_markers(&s);
         let check = v.sentences.get(sentence_ix);
-        sentence_ix += 1;
         let (body, punct) = match text.chars().last() {
             Some(c) if matches!(c, '.' | '!' | '?') => (&text[..text.len() - c.len_utf8()], Some(c)),
             _ => (text.as_str(), None),
