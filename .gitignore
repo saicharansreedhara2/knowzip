@@ -2,3 +2,6 @@ target/
 node_modules/
 .DS_Store
 apps/desktop/src-tauri/gen/
+python/dist/
+python/**/__pycache__/
+*.egg-info/

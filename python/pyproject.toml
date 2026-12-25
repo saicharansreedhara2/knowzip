@@ -1,0 +1,22 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "knowzip"
+version = "0.0.1"
+description = "Ask questions about the files in a ZIP, privately on your own computer (placeholder release; the application is not on PyPI yet)."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "Apache-2.0" }
+classifiers = [
+  "Development Status :: 1 - Planning",
+  "License :: OSI Approved :: Apache Software License",
+  "Programming Language :: Python :: 3",
+]
+
+[project.urls]
+Repository = "https://github.com/saicharansreedhara2/knowzip"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/knowzip"]
