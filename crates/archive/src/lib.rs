@@ -11,7 +11,7 @@ mod path;
 mod write;
 
 pub use error::{Error, Result};
-pub use extract::{entry_digests, extract_all, for_each_file, read_entry, ExtractOptions, ExtractReport};
+pub use extract::{entry_digests, extract_all, for_each_file, read_entry, read_entry_prefix, ExtractOptions, ExtractReport};
 pub use inspect::{inspect, ArchiveInfo, EntryInfo};
 pub use limits::Limits;
 pub use path::{is_knowzip_path, normalize_entry_name, KNOWZIP_DIR};

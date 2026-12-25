@@ -386,3 +386,20 @@ fn ask_end_to_end_with_scripted_model() {
     let ans = ask(&cat, None, Some(&good), "zzzqqq xxyyzz", &AskOptions::default(), &mut |_| panic!("no model")).unwrap();
     assert!(ans.abstained && ans.sources.is_empty() && ans.evidence.level == Level::Insufficient);
 }
+
+#[test]
+fn short_followups_borrow_the_previous_question_for_retrieval_only() {
+    let d = tempdir().unwrap();
+    let a = archive(d.path(), 100);
+    let cat = Catalog::open_from_archive(&a, &Limits::default()).unwrap();
+    let opts = AskOptions { retrieval_hint: Some("How many days of annual leave do full-time staff receive?".into()), force_llm: true, ..Default::default() };
+    // "And for managers?" alone matches nothing useful; with the hint it finds the leave policy
+    let alone = ask(&cat, None, Some(&Scripted("x")), "And for managers?", &AskOptions { force_llm: true, ..Default::default() }, &mut |_| true).unwrap();
+    assert!(alone.sources.is_empty());
+    let with = ask(&cat, None, Some(&Scripted("Full-time staff receive 27 days of annual leave [S1].")), "And for managers?", &opts, &mut |_| true).unwrap();
+    assert_eq!(with.sources[0].path, "hr.txt");
+    assert_eq!(with.question, "And for managers?", "the model is asked the new question");
+    // a long, self-contained question ignores the hint
+    let long = ask(&cat, None, Some(&Scripted("x")), "How many days of annual leave do staff get each year?", &AskOptions { retrieval_hint: Some("quokka island".into()), force_llm: true, ..Default::default() }, &mut |_| true).unwrap();
+    assert_eq!(long.sources[0].path, "hr.txt");
+}

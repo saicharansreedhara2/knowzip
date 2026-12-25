@@ -132,7 +132,7 @@ pub enum VectorSearchError {
 /// Vector search over an archive's stored embeddings, bound to the embedder
 /// that must be used for queries (same model and weights).
 pub struct VectorSearcher<'e> {
-    store: VectorStore,
+    store: std::sync::Arc<VectorStore>,
     embedder: &'e dyn Embedder,
 }
 
@@ -156,7 +156,16 @@ impl<'e> VectorSearcher<'e> {
                 got: store.dims(),
             }));
         }
-        Ok(Self { store, embedder })
+        Ok(Self { store: std::sync::Arc::new(store), embedder })
+    }
+
+    /// Reuse an already loaded vector store (e.g. cached for an open archive).
+    pub fn with_store(store: std::sync::Arc<VectorStore>, embedder: &'e dyn Embedder) -> Self {
+        Self { store, embedder }
+    }
+
+    pub fn store(&self) -> std::sync::Arc<VectorStore> {
+        self.store.clone()
     }
 
     fn to_hits(&self, catalog: &Catalog, ranked: Vec<(i64, f32)>, found_by: u8) -> Result<Vec<Hit>, VectorSearchError> {

@@ -1,0 +1,47 @@
+# Desktop app
+
+Tauri 2 (stable 2.13) with a dependency-free HTML/CSS/JavaScript interface (no framework, no build step), so it starts fast and uses little memory.
+
+```
+apps/desktop/
+  src-tauri/src/core.rs       all behaviour, no GUI dependency (tested directly)
+  src-tauri/src/commands.rs   thin async Tauri commands; blocking work runs on a worker pool
+  src-tauri/src/settings.rs   persisted settings (settings.json in the app config folder)
+  src-tauri/src/dto.rs        the plain data sent to the UI
+  ui/                         index.html, style.css, app.js
+  ui-tests/                   jsdom smoke tests of the UI against a fake backend
+```
+
+## Run and build
+```
+cargo run -p knowzip-desktop --features metal          # macOS, runs models itself on the GPU
+cargo run -p knowzip-desktop --features llama          # other platforms, CPU
+cargo run -p knowzip-desktop                           # no built-in runtime; uses a local Ollama server
+cd apps/desktop/src-tauri && cargo tauri build --features metal   # .app and .dmg (needs: cargo install tauri-cli --version 2.13.1 --locked)
+cd apps/desktop/ui-tests && npm install && npm test    # UI tests
+```
+
+## Screens
+- **Home**: open a ZIP, create a KnowZIP from a folder, recent archives, model status.
+- **Archive**: file list with filter, preview of any text file (first 200 KB), search inside the documents (keyword + meaning, matches highlighted), index status, and a clear offer to build an index when there is none. Building writes a new file next to the original; the original is never modified or overwritten. Progress shows the stage, the file or passage count, an estimated time remaining once the embedding stage has enough samples, and a Cancel button that leaves no partial file.
+- **Ask**: conversation with streaming answers, an evidence rating (Strong / Moderate / Weak / Insufficient) with the reasons, verified citations with the supporting passage and a link to open the file, the full list of passages the model saw, Stop (button or Esc), Copy answer, and short follow-up questions that borrow the previous question for retrieval.
+- **Models**: this computer's hardware and memory budget, a first-time setup banner (what is required, what is recommended, exact sizes), every catalogue model with size, license, fit on this computer and status, download with an explicit size confirmation, pause/resume, verify, use, remove, import your own GGUF.
+- **Settings**: model folder, answer backend (automatic / built-in / Ollama), Ollama model and address (loopback only), processor use, GPU use, number of passages, context size, answer length, default for search by meaning, privacy statement, cache listing and clearing.
+
+Keyboard: Ctrl/Cmd+O open, Ctrl/Cmd+1-5 switch screens, Ctrl/Cmd+K focus the question or search box, Enter to ask, Shift+Enter newline, Esc stops an answer. Navigation uses real buttons with `aria-current`; the answer area is an `aria-live` region; light and dark themes follow the system; animations respect reduced-motion.
+
+## Security model
+- Archive contents, file names and model output are untrusted. The UI builds the page with `createElement`/`textContent` only (`h()` in `app.js`); it never assigns HTML. The UI tests plant `<img onerror>` in a file name, `<script>` in a file preview, and `<b>` in model output and assert nothing is created or executed.
+- Content-Security-Policy: `default-src 'self'; script-src 'self'; style-src 'self'; connect-src ipc:` plus no frames, objects or forms. The page cannot load remote content or run inline scripts.
+- The page has only the `core:default` capability. File pickers are opened by the backend, not exposed to the page. Previews can only name entries that exist in the open archive.
+- Downloads need the exact byte count shown to the user to be passed back (`DownloadPlan::approve`). Answer generation only talks to loopback addresses.
+- Nothing is sent anywhere except model downloads the user confirmed.
+
+## Known gaps
+- Tested on macOS only. No Windows/Linux build has been run.
+- The app icon is a placeholder; the app is not code-signed or notarized.
+- No drag-and-drop of ZIP files onto the window, and no "extract files" action (use any ZIP tool; the files are ordinary).
+- Follow-ups are basic (previous question added to retrieval for short questions); there is no conversation memory in the model prompt.
+- The Neural Engine is not used. Embeddings run on the CPU through ONNX Runtime.
+- Accessibility was designed in (keyboard, roles, contrast, live regions) but has not been checked with a screen reader.
+- The first answer after launch loads the model (about half a second warm; about 18 seconds the very first time on a Mac while GPU shaders compile). The UI shows "Thinking…" but not yet a dedicated loading message.

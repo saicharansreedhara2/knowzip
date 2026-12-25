@@ -41,11 +41,14 @@ pub struct AskOptions {
     /// Cap on sources shown to the model (the router's plan may allow more).
     pub max_sources: Option<usize>,
     pub prompt: PromptStyle,
+    /// Earlier question in the conversation. For short follow-ups it is added
+    /// to the retrieval query only (the model still answers the new question).
+    pub retrieval_hint: Option<String>,
 }
 
 impl Default for AskOptions {
     fn default() -> Self {
-        Self { max_tokens: 300, context_tokens: 1800, neighbor_radius: 1, force_llm: false, max_sources: None, prompt: PromptStyle::default() }
+        Self { max_tokens: 300, context_tokens: 1800, neighbor_radius: 1, force_llm: false, max_sources: None, prompt: PromptStyle::default(), retrieval_hint: None }
     }
 }
 
@@ -90,7 +93,13 @@ pub fn ask(
 ) -> Result<Answer, AskError> {
     let plan = route(question);
     let t0 = Instant::now();
-    let hits = hybrid_search_weighted(catalog, vectors, question, plan.top_k, plan.weights)?;
+    // A short follow-up ("what about Q3?") borrows the previous question's
+    // wording for retrieval so it finds the same documents.
+    let query = match &opts.retrieval_hint {
+        Some(prev) if question.split_whitespace().count() <= 5 => format!("{prev} {question}"),
+        _ => question.to_string(),
+    };
+    let hits = hybrid_search_weighted(catalog, vectors, &query, plan.top_k, plan.weights)?;
     let sources = assemble(catalog, &hits, opts.max_sources.map_or(plan.max_sources, |m| m.min(plan.max_sources)), opts.context_tokens, opts.neighbor_radius)?;
     let timings = Timings { retrieve_ms: t0.elapsed().as_secs_f64() * 1000.0, ..Default::default() };
 

@@ -1,0 +1,7 @@
+{
+  "name": "knowzip-ui-tests",
+  "private": true,
+  "description": "Smoke tests for the KnowZIP UI, run against a fake backend in jsdom.",
+  "scripts": { "test": "node --test" },
+  "devDependencies": { "jsdom": "^26.0.0" }
+}

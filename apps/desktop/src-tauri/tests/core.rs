@@ -1,0 +1,327 @@
+use std::{
+    fs,
+    io::{Read, Write},
+    net::TcpListener,
+    path::{Path, PathBuf},
+    sync::atomic::AtomicBool,
+    thread,
+};
+
+use knowzip_desktop::{core::Core, settings::*};
+use tempfile::tempdir;
+
+fn core_in(dir: &Path) -> Core {
+    let c = Core::new(dir.join("config"));
+    let mut s = c.settings();
+    s.model_dir = Some(dir.join("models"));
+    s.backend = Backend::Ollama;
+    s.ollama_endpoint = "http://127.0.0.1:9".into(); // nothing listens here
+    c.update_settings(s).unwrap();
+    c
+}
+
+fn sample_folder(dir: &Path) -> PathBuf {
+    let f = dir.join("docs");
+    fs::create_dir_all(f.join("sub")).unwrap();
+    fs::write(f.join("policy.txt"), "Full-time staff receive 27 days of annual leave.\n\nNew parents may take 16 weeks of parental leave.\n").unwrap();
+    fs::write(f.join("sub/notes.md"), "# Quokkas\nThe quokka lives on Rottnest Island.\n").unwrap();
+    fs::write(f.join("blob.bin"), [0u8, 1, 2, 3, 0, 255]).unwrap();
+    f
+}
+
+fn plain_zip(dir: &Path) -> PathBuf {
+    let p = dir.join("plain.zip");
+    let mut z = zip::ZipWriter::new(fs::File::create(&p).unwrap());
+    for (n, d) in [("b.txt", b"second".as_slice()), ("A.txt", b"first"), ("data.bin", &[0u8, 1, 2])] {
+        z.start_file(n, zip::write::SimpleFileOptions::default()).unwrap();
+        z.write_all(d).unwrap();
+    }
+    z.finish().unwrap();
+    p
+}
+
+fn nocancel() -> AtomicBool {
+    AtomicBool::new(false)
+}
+
+// ------------------------------------------------------------------ settings
+
+#[test]
+fn settings_defaults_clamping_and_persistence() {
+    let d = tempdir().unwrap();
+    let s = Settings::default();
+    assert!(s.embed_by_default && s.max_sources == 3 && s.backend == Backend::Auto);
+    let wild = Settings { context_tokens: 5, max_sources: 99, max_answer_tokens: 999_999, ollama_model: "  ".into(), ..Default::default() }.sanitized();
+    assert_eq!((wild.context_tokens, wild.max_sources, wild.max_answer_tokens), (400, 8, 2000));
+    assert_eq!(wild.ollama_model, "qwen3:0.6b");
+    // round trip, and a corrupted file falls back to defaults instead of crashing
+    let c = Core::new(d.path().to_path_buf());
+    let mut s = c.settings();
+    s.performance = Performance::Maximum;
+    c.update_settings(s).unwrap();
+    assert_eq!(Core::new(d.path().to_path_buf()).settings().performance, Performance::Maximum);
+    fs::write(d.path().join("settings.json"), b"{ not json").unwrap();
+    assert_eq!(Core::new(d.path().to_path_buf()).settings(), Settings::default());
+    // unknown or missing fields are tolerated (older/newer versions)
+    fs::write(d.path().join("settings.json"), br#"{"max_sources": 5, "future_option": true}"#).unwrap();
+    assert_eq!(Core::new(d.path().to_path_buf()).settings().max_sources, 5);
+    let mut r = Settings::default();
+    for i in 0..15 {
+        r.note_recent(Path::new(&format!("/z/{i}.zip")));
+    }
+    r.note_recent(Path::new("/z/3.zip"));
+    assert_eq!((r.recent.len(), r.recent[0].as_str()), (10, "/z/3.zip"));
+    assert_eq!(r.recent.iter().filter(|x| *x == "/z/3.zip").count(), 1);
+}
+
+// ------------------------------------------------------------------ archives
+
+#[test]
+fn opens_plain_zip_and_previews_files_safely() {
+    let d = tempdir().unwrap();
+    let c = core_in(d.path());
+    let a = c.open_archive(&plain_zip(d.path())).unwrap();
+    assert_eq!((a.knowledge.status.as_str(), a.file_count), ("none", 3));
+    assert_eq!(a.entries.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(), ["A.txt", "b.txt", "data.bin"], "sorted case-insensitively");
+    assert_eq!(c.settings().recent.len(), 1);
+
+    assert_eq!(c.preview("b.txt").unwrap().text, "second");
+    let bin = c.preview("data.bin").unwrap();
+    assert_eq!((bin.kind.as_str(), bin.text.as_str()), ("binary", ""));
+    assert!(c.preview("../../etc/passwd").is_err(), "only entries of the open archive can be previewed");
+    assert!(c.preview("nope.txt").is_err());
+    assert!(c.search("x", "keyword", 5).unwrap_err().contains("index"), "no index yet");
+    assert!(c.open_archive(&d.path().join("missing.zip")).is_err());
+    fs::write(d.path().join("junk.zip"), b"not a zip").unwrap();
+    assert!(c.open_archive(&d.path().join("junk.zip")).unwrap_err().contains("cannot open"));
+}
+
+#[test]
+fn large_previews_are_truncated() {
+    let d = tempdir().unwrap();
+    let c = core_in(d.path());
+    let p = d.path().join("big.zip");
+    let mut z = zip::ZipWriter::new(fs::File::create(&p).unwrap());
+    z.start_file("big.txt", zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated)).unwrap();
+    z.write_all("line of text\n".repeat(100_000).as_bytes()).unwrap();
+    z.finish().unwrap();
+    c.open_archive(&p).unwrap();
+    let pv = c.preview("big.txt").unwrap();
+    assert!(pv.truncated && pv.text.len() <= 200 * 1024 && pv.size == 1_300_000);
+}
+
+#[test]
+fn creating_and_indexing_archives_never_touches_the_original() {
+    let d = tempdir().unwrap();
+    let c = core_in(d.path());
+    let folder = sample_folder(d.path());
+    let made = c.create_archive(&folder, &d.path().join("made.zip"), false, &mut |_| {}, &nocancel()).unwrap();
+    assert_eq!((made.knowledge.status.as_str(), made.knowledge.documents, made.file_count), ("ready", 2, 3));
+    assert!(made.knowledge.unsupported.iter().any(|u| u.path == "blob.bin"), "unsupported files are reported");
+    assert!(!made.knowledge.semantic.in_archive);
+
+    // index a plain zip: new file written, source bytes unchanged
+    let plain = plain_zip(d.path());
+    let before = fs::read(&plain).unwrap();
+    let mut stages = vec![];
+    let out = d.path().join("plain.knowzip.zip");
+    let ix = c.index_archive(&plain, &out, false, &mut |p| stages.push(p.stage), &nocancel()).unwrap();
+    assert_eq!(ix.knowledge.status, "ready");
+    assert_eq!(fs::read(&plain).unwrap(), before);
+    assert!(stages.contains(&"indexing".to_string()) && stages.contains(&"verifying".to_string()));
+    // refuses to overwrite the source
+    assert!(c.index_archive(&plain, &plain, false, &mut |_| {}, &nocancel()).unwrap_err().contains("never overwrites"));
+    // and refuses an existing output file
+    assert!(c.index_archive(&plain, &out, false, &mut |_| {}, &nocancel()).is_err());
+    // cancellation leaves nothing behind
+    let cancel = AtomicBool::new(true);
+    let target = d.path().join("cancelled.zip");
+    assert!(c.index_archive(&plain, &target, false, &mut |_| {}, &cancel).is_err());
+    assert!(!target.exists());
+}
+
+#[test]
+fn semantic_indexing_needs_the_embedding_model_and_says_so() {
+    let d = tempdir().unwrap();
+    let c = core_in(d.path()); // empty model folder
+    let e = c.create_archive(&sample_folder(d.path()), &d.path().join("x.zip"), true, &mut |_| {}, &nocancel()).unwrap_err();
+    assert!(e.contains("not installed") && e.contains("Models"), "{e}");
+    assert!(!d.path().join("x.zip").exists());
+}
+
+#[test]
+fn keyword_search_and_modes() {
+    let d = tempdir().unwrap();
+    let c = core_in(d.path());
+    c.create_archive(&sample_folder(d.path()), &d.path().join("k.zip"), false, &mut |_| {}, &nocancel()).unwrap();
+    let hits = c.search("quokka island", "keyword", 5).unwrap();
+    assert_eq!(hits[0].path, "sub/notes.md");
+    assert!(hits[0].snippet.contains("[quokka]") || hits[0].snippet.contains("[Island]") || hits[0].snippet.contains("[island]"));
+    assert_eq!(hits[0].found_by, ["keyword"]);
+    // hybrid degrades to keyword without embeddings; meaning-only is refused clearly
+    assert_eq!(c.search("annual leave", "hybrid", 5).unwrap()[0].path, "policy.txt");
+    assert!(c.search("annual leave", "meaning", 5).unwrap_err().contains("not available"));
+    assert!(c.search("", "keyword", 5).unwrap().is_empty());
+    assert!(c.search("\" OR NEAR(", "keyword", 5).is_ok());
+}
+
+// ------------------------------------------------------------------ Q&A
+
+/// A minimal Ollama look-alike: /api/tags and a streaming /api/chat.
+fn fake_ollama(reply: &'static str) -> u16 {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    thread::spawn(move || {
+        for mut s in l.incoming().flatten() {
+            thread::spawn(move || {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut tmp) { Ok(0) | Err(_) => return, Ok(n) => buf.extend_from_slice(&tmp[..n]) }
+                }
+                let head = String::from_utf8_lossy(&buf).to_string();
+                // read the request body so the client can finish sending
+                if let Some(cl) = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length: ").and_then(|v| v.trim().parse::<usize>().ok())) {
+                    let have = buf.len() - buf.windows(4).position(|w| w == b"\r\n\r\n").unwrap() - 4;
+                    let mut rest = vec![0u8; cl.saturating_sub(have)];
+                    let _ = s.read_exact(&mut rest);
+                }
+                let body = if head.starts_with("GET /api/tags") {
+                    "{\"models\":[]}".to_string()
+                } else {
+                    let mut out = String::new();
+                    for w in reply.split_inclusive(' ') {
+                        out.push_str(&format!("{{\"message\":{{\"content\":{}}},\"done\":false}}\n", serde_json::to_string(w).unwrap()));
+                    }
+                    out.push_str("{\"message\":{\"content\":\"\"},\"done\":true}\n");
+                    out
+                };
+                let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
+            });
+        }
+    });
+    port
+}
+
+fn core_with_model(dir: &Path, port: u16) -> Core {
+    let c = core_in(dir);
+    let mut s = c.settings();
+    s.ollama_endpoint = format!("http://127.0.0.1:{port}");
+    c.update_settings(s).unwrap();
+    c
+}
+
+#[test]
+fn asking_streams_verifies_and_reports_evidence() {
+    let d = tempdir().unwrap();
+    let port = fake_ollama("Full-time staff receive 27 days of annual leave [S1].");
+    let c = core_with_model(d.path(), port);
+    c.create_archive(&sample_folder(d.path()), &d.path().join("q.zip"), false, &mut |_| {}, &nocancel()).unwrap();
+
+    let mut streamed = String::new();
+    let mut statuses: Vec<String> = vec![];
+    let a = c.ask("How many days of annual leave do full-time staff receive?", None, &mut |s| statuses.push(s.to_string()), &mut |t| { streamed.push_str(t); true }).unwrap();
+    assert_eq!(statuses, ["Looking through the files…", "Writing the answer…"], "status messages arrive in order, once each");
+    assert!(a.used_model && !a.abstained);
+    assert_eq!(streamed, "Full-time staff receive 27 days of annual leave [S1].");
+    assert_eq!(a.evidence.level, "strong", "{:?}", a.evidence);
+    assert_eq!(a.citations.len(), 1);
+    assert_eq!((a.citations[0].support.as_str(), a.citations[0].path.as_deref()), ("verified", Some("policy.txt")));
+    assert!(a.citations[0].passage.as_deref().unwrap().contains("27 days"));
+    assert!(a.sources[0].text.contains("annual leave"));
+    assert!(a.model.as_deref().unwrap().contains("ollama"));
+
+    // a model that invents a number is flagged, not trusted
+    let port = fake_ollama("Full-time staff receive 99 days of annual leave [S1].");
+    let c = core_with_model(d.path(), port);
+    c.open_archive(&d.path().join("q.zip")).unwrap();
+    let bad = c.ask("How many days of annual leave do full-time staff receive?", None, &mut |_| {}, &mut |_| true).unwrap();
+    assert_eq!(bad.evidence.level, "insufficient");
+    assert_eq!(bad.citations[0].support, "unsupported");
+    assert!(bad.text.contains("[S1?]"));
+
+    // abstention
+    let c = core_with_model(d.path(), fake_ollama("INSUFFICIENT_EVIDENCE"));
+    c.open_archive(&d.path().join("q.zip")).unwrap();
+    let none = c.ask("How many days of annual leave do full-time staff receive?", None, &mut |_| {}, &mut |_| true).unwrap();
+    assert!(none.abstained && none.text.is_empty());
+
+    // cancellation from the UI: the callback returns false
+    let c = core_with_model(d.path(), fake_ollama("one two three four five six seven eight nine ten"));
+    c.open_archive(&d.path().join("q.zip")).unwrap();
+    let mut n = 0;
+    c.ask("How many days of annual leave do full-time staff receive?", None, &mut |_| {}, &mut |_| { n += 1; n < 3 }).unwrap();
+    assert_eq!(n, 3);
+
+    assert!(c.ask("   ", None, &mut |_| {}, &mut |_| true).is_err());
+}
+
+#[test]
+fn without_a_model_the_app_still_returns_passages() {
+    let d = tempdir().unwrap();
+    let c = core_in(d.path()); // Ollama endpoint points nowhere
+    c.create_archive(&sample_folder(d.path()), &d.path().join("q.zip"), false, &mut |_| {}, &nocancel()).unwrap();
+    let a = c.ask("How many days of annual leave do full-time staff receive?", None, &mut |_| {}, &mut |_| panic!("no model")).unwrap();
+    assert!(!a.used_model && !a.sources.is_empty());
+    assert!(c.ask("anything", None, &mut |_| {}, &mut |_| true).is_ok());
+    // asking before opening anything is a clear error
+    let fresh = core_in(tempdir().unwrap().path());
+    assert!(fresh.ask("hello there", None, &mut |_| {}, &mut |_| true).unwrap_err().contains("open a ZIP"));
+    // native backend requested but this build/model is absent: an explanation, not a crash
+    let mut s = c.settings();
+    s.backend = Backend::Native;
+    c.update_settings(s).unwrap();
+    assert!(c.ask("How many days of annual leave?", None, &mut |_| {}, &mut |_| true).is_err());
+}
+
+// ------------------------------------------------------------------ models
+
+#[test]
+fn models_overview_plans_consent_and_import() {
+    let d = tempdir().unwrap();
+    let c = core_in(d.path());
+    let m = c.models();
+    assert!(m.models.iter().any(|r| r.id == "multilingual-e5-small-int8" && r.status == "not_installed" && r.kind == "embedding"));
+    let gen: Vec<_> = m.models.iter().filter(|r| r.kind == "generation").collect();
+    assert!(gen.len() >= 5 && gen.iter().all(|r| r.fit.is_some() && !r.license.is_empty()));
+    assert!(m.hardware.ram_bytes > 0 && m.hardware.model_budget_bytes > 0 && !m.hardware.budget_explanation.is_empty());
+    if let Some(rec) = &m.recommended {
+        assert!(m.models.iter().find(|r| &r.id == rec).unwrap().recommended);
+    }
+    assert_eq!(m.native_backend, cfg!(feature = "llama"));
+
+    // the plan shows exactly what will be fetched, and consent must match it
+    let plan = c.download_plan(&["qwen3-0.6b-q4_k_m".into()]).unwrap();
+    assert!(plan.bytes_to_download > 300_000_000 && plan.items[0].source.starts_with("huggingface.co/"));
+    assert!(c.download_plan(&["nope".into()]).is_err());
+    let e = c.download(&["qwen3-0.6b-q4_k_m".into()], plan.bytes_to_download - 1, &mut |_| {}, &nocancel()).unwrap_err();
+    assert!(e.contains("confirmed"), "{e}");
+    assert!(!d.path().join("models/qwen3-0.6b-q4_k_m").exists(), "nothing is created without valid consent");
+
+    // import, activate, remove
+    let gguf = d.path().join("m.gguf");
+    fs::write(&gguf, b"GGUF\x03\0\0\0 pretend weights").unwrap();
+    let id = c.import_gguf(&gguf, "My Test Model").unwrap();
+    assert_eq!(id, "custom-my-test-model");
+    c.use_model(&id).unwrap();
+    let row = c.models().models.into_iter().find(|r| r.id == id).unwrap();
+    assert!(row.active && row.license == "unknown" && row.status == "imported");
+    assert!(c.use_model("qwen3-0.6b-q4_k_m").is_err(), "cannot activate what is not installed");
+    assert!(c.remove_model(&id).unwrap() > 0);
+    assert!(c.import_gguf(&d.path().join("junk.gguf"), "x").is_err());
+}
+
+#[test]
+fn cache_listing_and_clearing() {
+    let d = tempdir().unwrap();
+    let c = core_in(d.path());
+    fs::create_dir_all(d.path().join("models/some-model")).unwrap();
+    fs::write(d.path().join("models/some-model/file.gguf.part"), vec![0u8; 5000]).unwrap();
+    fs::write(d.path().join("models/some-model/keep.txt"), b"x").unwrap();
+    c.open_archive(&plain_zip(d.path())).unwrap();
+    let info = c.cache_info();
+    assert_eq!((info.partial_files, info.partial_download_bytes, info.recent_archives), (1, 5000, 1));
+    let after = c.clear_cache().unwrap();
+    assert_eq!((after.partial_files, after.recent_archives), (0, 0));
+    assert!(d.path().join("models/some-model/keep.txt").exists(), "only unfinished downloads are removed");
+}

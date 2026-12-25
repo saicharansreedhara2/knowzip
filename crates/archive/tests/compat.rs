@@ -158,3 +158,15 @@ fn extract_never_overwrites() {
     extract_all(&zip, &dest, &ExtractOptions::default()).unwrap();
     assert!(matches!(extract_all(&zip, &dest, &ExtractOptions::default()), Err(Error::AlreadyExists(_))));
 }
+
+#[test]
+fn entry_prefix_is_bounded_and_flags_truncation() {
+    let d = tempdir().unwrap();
+    let zip = build(d.path(), Compression::Deflate, false);
+    let (all, cut) = read_entry_prefix(&zip, "documents/a.txt", 1 << 20).unwrap();
+    assert_eq!((all.len(), cut), (3000, false));
+    let (head, cut) = read_entry_prefix(&zip, "documents/a.txt", 100).unwrap();
+    assert_eq!((head.len(), cut), (100, true));
+    assert!(matches!(read_entry_prefix(&zip, "nope.txt", 10), Err(Error::NotFound(_))));
+    assert!(matches!(read_entry_prefix(&zip, "../x", 10), Err(Error::UnsafePath(_))));
+}

@@ -1,0 +1,560 @@
+'use strict';
+/* KnowZIP UI. Archive contents, file names and model output are untrusted:
+   they are only ever inserted with textContent / createTextNode (see h()),
+   never as HTML. */
+
+const { invoke } = window.__TAURI__.core;
+const { listen } = window.__TAURI__.event;
+
+// ------------------------------------------------------------------ helpers
+const $ = (sel, root = document) => root.querySelector(sel);
+
+function h(tag, props = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k === 'class') e.className = v;
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (v === true) e.setAttribute(k, '');
+    else e.setAttribute(k, v);
+  }
+  for (const kid of kids.flat(Infinity)) if (kid != null && kid !== false) e.append(kid);
+  return e;
+}
+const clear = (el) => { el.replaceChildren(); return el; };
+
+function fmtBytes(n) {
+  if (n == null) return '';
+  if (n >= 1e9) return (n / 1e9).toFixed(2) + ' GB';
+  if (n >= 1e6) return Math.round(n / 1e6) + ' MB';
+  if (n >= 1e3) return Math.round(n / 1e3) + ' KB';
+  return n + ' bytes';
+}
+function fmtTime(sec) {
+  if (!isFinite(sec) || sec < 0) return '';
+  if (sec < 90) return Math.max(1, Math.round(sec)) + ' s';
+  return Math.round(sec / 60) + ' min';
+}
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+function toast(msg, isError = false) {
+  const t = h('div', { class: isError ? 'error' : '' }, msg);
+  $('#toast').append(t);
+  setTimeout(() => t.remove(), isError ? 9000 : 3500);
+}
+async function call(cmd, args) {
+  try { return await invoke(cmd, args); }
+  catch (e) { toast(String(e), true); throw e; }
+}
+
+/** Render "text with [matched] terms" with <mark>, safely. */
+function highlighted(snippet) {
+  const out = []; const re = /\[([^\]]+)\]/g; let last = 0, m;
+  while ((m = re.exec(snippet))) {
+    if (m.index > last) out.push(snippet.slice(last, m.index));
+    out.push(h('mark', {}, m[1])); last = re.lastIndex;
+  }
+  if (last < snippet.length) out.push(snippet.slice(last));
+  return out;
+}
+
+// ----------------------------------------------------------------- dialogs
+function confirmDialog({ title, body, ok = 'OK', cancel = 'Cancel', danger = false }) {
+  return new Promise((resolve) => {
+    const dlg = $('#confirm');
+    clear(dlg).append(
+      h('h3', { id: 'confirm-title' }, title), h('div', { class: 'small', style: null }, body),
+      h('menu', {},
+        h('button', { class: 'btn', onclick: () => dlg.close('cancel') }, cancel),
+        h('button', { class: 'btn primary' + (danger ? ' danger' : ''), onclick: () => dlg.close('ok'), autofocus: true }, ok)));
+    dlg.onclose = () => resolve(dlg.returnValue === 'ok');
+    dlg.showModal();
+  });
+}
+
+// -------------------------------------------------------------------- state
+const S = {
+  screen: 'home', archive: null, selected: null, thread: [], asking: false,
+  models: null, settings: null, working: false, preview: null,
+};
+
+// --------------------------------------------------------------- navigation
+function show(name) {
+  S.screen = name;
+  for (const b of document.querySelectorAll('#nav button')) {
+    if (b.dataset.screen === name) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+  }
+  for (const s of document.querySelectorAll('.screen')) s.hidden = s.id !== 'screen-' + name;
+  ({ home: renderHome, archive: renderArchive, ask: renderAsk, models: renderModels, settings: renderSettings })[name]();
+  $('#main').scrollTop = 0;
+}
+document.querySelectorAll('#nav button').forEach((b) => b.addEventListener('click', () => show(b.dataset.screen)));
+
+document.addEventListener('keydown', (e) => {
+  const mod = e.metaKey || e.ctrlKey;
+  if (mod && e.key.toLowerCase() === 'o') { e.preventDefault(); openZip(); }
+  else if (mod && '12345'.includes(e.key) && e.key) { e.preventDefault(); show(['home', 'archive', 'ask', 'models', 'settings'][+e.key - 1]); }
+  else if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); const t = $('#question') || $('#content-search'); if (t) t.focus(); }
+  else if (e.key === 'Escape' && S.asking) cancelAsk();
+});
+
+// --------------------------------------------------------------------- home
+async function renderHome() {
+  const root = clear($('#screen-home'));
+  root.append(h('h1', { id: 'h-home' }, 'KnowZIP'), h('p', { class: 'sub' }, 'Ask questions about the files in a ZIP. Answers come from your own documents, with sources you can check. Nothing leaves this computer.'));
+  root.append(h('div', { class: 'row' },
+    h('button', { class: 'btn primary', onclick: openZip }, 'Open a ZIP…'),
+    h('button', { class: 'btn', onclick: createFromFolder }, 'Create a KnowZIP from a folder…')));
+
+  const status = h('div', { class: 'card' }, h('h3', {}, 'Models'), h('p', { class: 'muted' }, 'Checking…'));
+  root.append(status);
+  S.settings = S.settings || await call('get_settings');
+  const recent = S.settings.recent || [];
+  root.append(h('h2', {}, 'Recent'));
+  if (!recent.length) root.append(h('p', { class: 'muted' }, 'Archives you open will show up here.'));
+  else root.append(h('ul', { class: 'list card' }, recent.map((p) => h('li', {}, h('button', { class: 'file', onclick: () => loadArchive(p) },
+    h('span', { class: 'name' }, p.split(/[\\/]/).pop()), h('span', { class: 'size small' }, p))))));
+
+  try {
+    const m = S.models = await call('models');
+    const emb = m.models.find((x) => x.kind === 'embedding');
+    const gens = m.models.filter((x) => x.kind === 'generation');
+    const active = gens.find((x) => x.active);
+    const embOk = emb && ['installed', 'present'].includes(emb.status);
+    clear(status).append(h('h3', {}, 'Models'),
+      h('p', {}, h('span', { class: 'badge ' + (embOk ? 'good' : 'warn') }, embOk ? 'Ready' : 'Needs setup'), ' Search by meaning: ', embOk ? 'installed' : 'not installed'),
+      h('p', {}, h('span', { class: 'badge ' + (active ? 'good' : 'accent') }, active ? 'Ready' : 'Optional'), ' Answers: ', active ? active.name + ' (' + active.quantization + ')' : 'using a local Ollama server if one is running, otherwise you will see matching passages only'),
+      h('button', { class: 'btn', onclick: () => show('models') }, 'Manage models'));
+  } catch { clear(status).append(h('p', { class: 'muted' }, 'Model status is unavailable.')); }
+}
+
+async function openZip() {
+  const p = await call('pick_zip');
+  if (p) loadArchive(p);
+}
+
+async function loadArchive(path) {
+  try {
+    S.archive = await call('open_archive', { path });
+    S.selected = null; S.preview = null; S.thread = [];
+    show('archive');
+  } catch { /* toast already shown */ }
+}
+
+async function createFromFolder() {
+  const folder = await call('pick_folder', { title: 'Choose the folder to put in a new ZIP' });
+  if (!folder) return;
+  const name = folder.split(/[\\/]/).filter(Boolean).pop() + '.zip';
+  const target = await call('pick_save', { defaultName: name });
+  if (!target) return;
+  S.settings = S.settings || await call('get_settings');
+  const embed = await chooseEmbed(S.settings.embed_by_default);
+  if (embed === null) return;
+  show('archive');
+  S.archive = null;
+  runBuild(() => call('create_archive', { folder, target, embed }));
+}
+
+// -------------------------------------------------------------- build / index
+let buildStart = 0, embedStart = 0;
+function progressView() {
+  const wrap = h('div', { class: 'card', role: 'group', 'aria-label': 'Progress' });
+  const text = h('div', {}, 'Starting…'); const bar = h('div', { class: 'progress' }, h('div', {}));
+  const eta = h('div', { class: 'small muted' }); const cancel = h('button', { class: 'btn', onclick: () => invoke('cancel_work') }, 'Cancel');
+  wrap.append(text, bar, eta, cancel);
+  return { wrap, update(p) {
+    const labels = { discovery: 'Finding files…', indexing: `Reading file ${p.done + 1} of ${p.total}: ${p.current || ''}`, embedding: `Preparing search by meaning: ${p.done} of ${p.total} passages`, packaging: 'Packaging the new ZIP…', verifying: 'Checking the result…' };
+    text.textContent = labels[p.stage] || p.stage;
+    const frac = p.stage === 'indexing' || p.stage === 'embedding' ? (p.total ? p.done / p.total : 0) : (p.stage === 'verifying' ? 1 : 0.02);
+    bar.firstChild.style.width = Math.round(frac * 100) + '%';
+    if (p.stage === 'embedding') {
+      if (!embedStart) embedStart = Date.now();
+      const el = (Date.now() - embedStart) / 1000;
+      eta.textContent = p.done > 20 ? `About ${fmtTime(el / p.done * (p.total - p.done))} left` : '';
+    } else eta.textContent = '';
+  } };
+}
+
+async function runBuild(job) {
+  if (S.working) return;
+  S.working = true; embedStart = 0;
+  const root = clear($('#screen-archive'));
+  root.append(h('h1', { id: 'h-archive' }, 'Building the search index'), h('p', { class: 'sub' }, 'Your original files are not changed.'));
+  const pv = progressView(); root.append(pv.wrap);
+  const un = await listen('index-progress', (e) => pv.update(e.payload));
+  try {
+    S.archive = await job();
+    S.thread = []; S.selected = null; S.preview = null;
+    toast('Done. You can now search and ask questions.');
+  } catch { /* shown */ }
+  finally { un(); S.working = false; renderArchive(); }
+}
+
+async function chooseEmbed(defaultOn) {
+  S.models = S.models || await call('models');
+  const emb = S.models.models.find((x) => x.kind === 'embedding');
+  const ok = emb && ['installed', 'present'].includes(emb.status);
+  return new Promise((resolve) => {
+    const dlg = $('#confirm');
+    const cb = h('input', { type: 'checkbox', id: 'embed-cb', checked: ok && defaultOn, disabled: !ok });
+    clear(dlg).append(h('h3', { id: 'confirm-title' }, 'How should this ZIP be indexed?'),
+      h('p', { class: 'small' }, 'Keyword search is always included. Search by meaning also finds passages that use different words than your question (and works across languages), but takes longer to build.'),
+      h('div', { class: 'row' }, cb, h('label', { for: 'embed-cb', style: null }, 'Include search by meaning')),
+      !ok && h('p', { class: 'small muted' }, 'The embedding model is not installed. Install it in Models first to turn this on.'),
+      h('menu', {}, h('button', { class: 'btn', onclick: () => dlg.close('cancel') }, 'Cancel'),
+        h('button', { class: 'btn primary', autofocus: true, onclick: () => dlg.close('ok') }, 'Build index')));
+    dlg.onclose = () => resolve(dlg.returnValue === 'ok' ? cb.checked : null);
+    dlg.showModal();
+  });
+}
+
+// ------------------------------------------------------------------ archive
+function renderArchive() {
+  const root = clear($('#screen-archive'));
+  if (S.working) return;
+  const a = S.archive;
+  if (!a) {
+    root.append(h('h1', { id: 'h-archive' }, 'Archive'), h('div', { class: 'empty' }, h('p', {}, 'No ZIP is open.'),
+      h('button', { class: 'btn primary', onclick: openZip }, 'Open a ZIP…')));
+    return;
+  }
+  const k = a.knowledge;
+  const badge = { ready: ['good', 'Searchable'], none: ['warn', 'Not indexed'], incompatible: ['warn', 'Newer index format'], damaged: ['bad', 'Index damaged'] }[k.status];
+  root.append(h('div', { class: 'row spread' }, h('div', {}, h('h1', { id: 'h-archive' }, a.name), h('p', { class: 'sub' }, `${plural(a.file_count, 'file', 'files')} · ${fmtBytes(a.size_bytes)} zipped · ${fmtBytes(a.uncompressed_bytes)} unpacked`)),
+    h('span', { class: 'badge ' + badge[0] }, badge[1])));
+
+  if (k.status === 'ready') {
+    root.append(h('p', { class: 'muted small' }, `${plural(k.documents, 'document', 'documents')} indexed · ${plural(k.chunks, 'passage', 'passages')} · `,
+      k.semantic.in_archive ? (k.semantic.available ? 'search by meaning is on' : 'search by meaning is off') : 'keyword search only', ' · ',
+      h('button', { class: 'link', onclick: () => show('ask') }, 'Ask a question')));
+    if (k.semantic.note) root.append(h('div', { class: 'banner warn small' }, k.semantic.note));
+    if (k.unsupported.length) root.append(h('details', {}, h('summary', {}, `${plural(k.unsupported.length, 'file', 'files')} cannot be searched (still in the ZIP)`),
+      h('ul', {}, k.unsupported.map((u) => h('li', { class: 'small' }, h('span', { class: 'mono' }, u.path), ' — ', u.reason)))));
+  } else {
+    const embedHint = 'Your original ZIP is never changed: KnowZIP writes a new file next to it.';
+    root.append(h('div', { class: 'banner ' + (k.status === 'damaged' ? 'bad' : 'warn') },
+      h('strong', {}, { none: 'This ZIP has no search index yet.', incompatible: 'This ZIP was indexed by a newer KnowZIP.', damaged: 'The search index in this ZIP is damaged.' }[k.status]),
+      k.problems.length ? h('ul', { class: 'small' }, k.problems.map((p) => h('li', {}, p))) : null,
+      h('p', { class: 'small' }, `To ask questions, build an index. ${a.file_count} files, ${fmtBytes(a.uncompressed_bytes)} unpacked. ${embedHint}`),
+      h('button', { class: 'btn primary', onclick: buildIndexFlow }, 'Build search index…')));
+  }
+
+  const left = h('div', {}); const right = h('div', { id: 'preview-pane' });
+  root.append(h('div', { class: 'split' }, left, right));
+  const filter = h('input', { type: 'text', id: 'file-filter', placeholder: 'Filter file names', 'aria-label': 'Filter file names' });
+  const list = h('ul', { class: 'list card', 'aria-label': 'Files' });
+  const draw = () => {
+    const q = filter.value.toLowerCase();
+    clear(list).append(...a.entries.filter((e) => e.path.toLowerCase().includes(q)).map((e) => h('li', {}, h('button', { class: 'file', 'aria-pressed': S.selected === e.path ? 'true' : 'false', onclick: () => selectFile(e.path) },
+      h('span', { class: 'name' }, e.path), h('span', { class: 'size small' }, fmtBytes(e.size))))));
+    if (!list.children.length) list.append(h('li', { class: 'empty' }, 'No files match.'));
+  };
+  filter.addEventListener('input', draw);
+  const searchRow = k.status === 'ready' ? searchBox() : null;
+  left.append(searchRow, h('div', { class: 'field' }, filter), list);
+  draw();
+  drawPreview(right);
+}
+
+function searchBox() {
+  const wrap = h('div', { class: 'field' });
+  const input = h('input', { type: 'text', id: 'content-search', placeholder: 'Search inside the documents', 'aria-label': 'Search inside the documents' });
+  const results = h('div', { 'aria-live': 'polite' });
+  const run = async () => {
+    const query = input.value.trim(); if (!query) { clear(results); return; }
+    try {
+      const hits = await call('search', { query, mode: 'hybrid' });
+      clear(results).append(hits.length ? h('ul', { class: 'list card' }, hits.map((hit) => h('li', {}, h('button', { class: 'file', onclick: () => selectFile(hit.path) },
+        h('span', { class: 'name' }, h('strong', {}, hit.path), ' ', h('span', { class: 'muted small' }, hit.location + (hit.found_by.length ? ' · ' + hit.found_by.join(' + ') : '')), h('br'), h('span', { class: 'small' }, highlighted(hit.snippet)))))))
+        : h('p', { class: 'muted' }, 'Nothing found.'));
+    } catch { /* toast */ }
+  };
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') run(); });
+  wrap.append(h('div', { class: 'row' }, input, h('button', { class: 'btn', onclick: run }, 'Search')), results);
+  return wrap;
+}
+
+async function selectFile(path) {
+  S.selected = path;
+  try { S.preview = await call('preview', { entry: path }); } catch { S.preview = null; }
+  const pane = $('#preview-pane'); if (pane) drawPreview(pane);
+  document.querySelectorAll('.file').forEach((b) => b.setAttribute('aria-pressed', b.querySelector('.name')?.textContent === path ? 'true' : 'false'));
+}
+function drawPreview(pane) {
+  clear(pane);
+  const p = S.preview;
+  if (!p) { pane.append(h('div', { class: 'card empty' }, 'Select a file to preview it.')); return; }
+  pane.append(h('div', { class: 'card' }, h('div', { class: 'row spread' }, h('strong', { class: 'name' }, p.path), h('span', { class: 'muted small' }, fmtBytes(p.size))),
+    p.kind === 'text' ? h('pre', { class: 'preview', tabindex: 0 }, p.text) : h('p', { class: 'muted' }, 'This file is not plain text, so there is no preview. It is still in the ZIP and extracts normally.'),
+    p.truncated ? h('p', { class: 'small muted' }, 'Showing the first 200 KB.') : null));
+}
+
+async function buildIndexFlow() {
+  const a = S.archive;
+  const base = a.name.replace(/\.zip$/i, '');
+  S.settings = S.settings || await call('get_settings');
+  const embed = await chooseEmbed(S.settings.embed_by_default);
+  if (embed === null) return;
+  const target = await call('pick_save', { defaultName: base + '.knowzip.zip' });
+  if (!target) return;
+  runBuild(() => call('build_index', { source: a.path, target, embed }));
+}
+
+// ---------------------------------------------------------------------- ask
+let streamEl = null, unToken = null, unStatus = null, statusEl = null;
+function renderAsk() {
+  const root = clear($('#screen-ask'));
+  root.append(h('h1', { id: 'h-ask' }, 'Ask'));
+  const a = S.archive;
+  if (!a) { root.append(h('div', { class: 'empty' }, h('p', {}, 'Open a ZIP to ask questions about it.'), h('button', { class: 'btn primary', onclick: openZip }, 'Open a ZIP…'))); return; }
+  if (a.knowledge.status !== 'ready') {
+    root.append(h('div', { class: 'banner warn' }, 'This ZIP needs a search index before you can ask questions. ', h('button', { class: 'link', onclick: () => show('archive') }, 'Build one')));
+    return;
+  }
+  root.append(h('p', { class: 'sub' }, `Asking about ${a.name}. Answers are checked against the files, and each source can be opened.`));
+  const thread = h('div', { class: 'thread', id: 'thread', 'aria-live': 'polite' });
+  root.append(thread);
+  for (const t of S.thread) drawTurn(thread, t);
+  if (!S.thread.length) thread.append(h('div', { class: 'empty' }, 'Ask a question in plain language, for example “How many days of leave do staff get?”.'));
+
+  const ta = h('textarea', { id: 'question', rows: 2, placeholder: S.thread.length ? 'Ask a follow-up question…' : 'Type your question…', 'aria-label': 'Your question' });
+  const send = h('button', { class: 'btn primary', id: 'send', onclick: () => submit(ta) }, 'Ask');
+  const stop = h('button', { class: 'btn', id: 'stop', hidden: true, onclick: cancelAsk }, 'Stop');
+  ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(ta); } });
+  root.append(h('div', { class: 'askbar' }, ta, h('div', { class: 'row spread', style: null }, h('span', { class: 'small muted' }, 'Enter to ask · Shift+Enter for a new line · Esc to stop'), h('span', { class: 'row' }, stop, send))));
+  setBusy(S.asking);
+}
+function setBusy(b) {
+  const send = $('#send'), stop = $('#stop');
+  if (send) send.disabled = b; if (stop) stop.hidden = !b;
+}
+function cancelAsk() { invoke('cancel_ask'); }
+
+function drawTurn(thread, t) {
+  thread.querySelector('.empty')?.remove();
+  thread.append(h('div', { class: 'q' }, t.q));
+  const card = h('div', { class: 'a' });
+  thread.append(card);
+  if (t.answer) fillAnswer(card, t.answer); else if (t.error) card.append(h('p', {}, t.error)); else {
+    card.append(h('div', { class: 'small muted status' }, 'Thinking…'), h('div', { class: 'text streaming' }));
+    streamEl = card.querySelector('.streaming'); statusEl = card.querySelector('.status');
+  }
+}
+
+async function submit(ta) {
+  const q = ta.value.trim();
+  if (!q || S.asking) return;
+  const previous = S.thread.length ? S.thread[S.thread.length - 1].q : null;
+  ta.value = '';
+  const turn = { q, answer: null, error: null };
+  S.thread.push(turn);
+  S.asking = true; setBusy(true);
+  const thread = $('#thread'); drawTurn(thread, turn);
+  const card = thread.lastElementChild;
+  card.scrollIntoView({ block: 'end', behavior: 'auto' });
+  unToken = await listen('ask-token', (e) => { if (streamEl) { streamEl.textContent += e.payload; } });
+  unStatus = await listen('ask-status', (e) => { if (statusEl) statusEl.textContent = e.payload; });
+  try {
+    turn.answer = await call('ask', { question: q, previous });
+    clear(card); fillAnswer(card, turn.answer);
+  } catch (e) { turn.error = String(e); clear(card).append(h('p', {}, turn.error)); }
+  finally { unToken?.(); unStatus?.(); streamEl = null; statusEl = null; S.asking = false; setBusy(false); card.scrollIntoView({ block: 'nearest' }); $('#question')?.focus(); }
+}
+
+const LEVEL_CLASS = { strong: 'good', moderate: 'accent', weak: 'warn', insufficient: 'bad' };
+function fillAnswer(card, a) {
+  const ev = a.evidence;
+  const head = h('div', { class: 'row' }, h('span', { class: 'badge ' + LEVEL_CLASS[ev.level], title: 'How well the answer is backed by your files. This is not a probability.' }, ev.label),
+    h('span', { class: 'small muted' }, a.used_model ? 'Written by ' + (a.model || 'a local model') : 'Matching passages (no answer was generated)'));
+  card.append(head);
+
+  if (a.abstained || (!a.text && a.used_model)) card.append(h('p', { class: 'text' }, 'The files do not contain enough information to answer this.'));
+  else if (a.text) card.append(h('div', { class: 'text' }, a.text));
+  else if (!a.sources.length) card.append(h('p', { class: 'text' }, 'Nothing in this ZIP matches that question.'));
+  else card.append(h('p', { class: 'small muted' }, 'These passages match your question:'));
+
+  card.append(h('details', { open: ev.level === 'weak' || ev.level === 'insufficient' }, h('summary', {}, 'Why this rating'),
+    h('ul', { class: 'small' }, ev.reasons.map((r) => h('li', {}, r)), ev.conflicts.map((c) => h('li', {}, 'Conflict: ' + c)))));
+
+  if (a.citations.length) {
+    const box = h('div', {}, h('h3', {}, 'Sources'));
+    for (const c of a.citations) {
+      const tag = { verified: ['good', 'verified in the file'], unsupported: ['bad', 'not supported by this file'], unknown: ['bad', 'no such source'] }[c.support];
+      box.append(h('div', { class: 'cite' }, h('div', { class: 'row' }, h('strong', {}, `[S${c.n}]`), c.path ? h('button', { class: 'link mono', onclick: () => openSource(c.path) }, c.path) : null,
+        c.location ? h('span', { class: 'muted small' }, c.location) : null, h('span', { class: 'badge ' + tag[0] }, tag[1]), c.matched_by_verification ? h('span', { class: 'badge', title: 'The model did not cite this itself; KnowZIP found the passage that supports the statement.' }, 'matched by KnowZIP') : null),
+        c.passage ? h('blockquote', { class: 'small' }, c.passage) : null));
+    }
+    card.append(box);
+  }
+  if (a.sources.length) card.append(h('details', {}, h('summary', {}, `All ${a.sources.length} passages the model was shown`),
+    a.sources.map((s) => h('div', { class: 'cite' }, h('div', { class: 'row' }, h('strong', {}, `[S${s.n}]`), h('button', { class: 'link mono', onclick: () => openSource(s.path) }, s.path), h('span', { class: 'muted small' }, s.location)), h('blockquote', { class: 'small' }, s.text)))));
+
+  const meta = `Type: ${a.query_type} · found in ${Math.round(a.retrieve_ms)} ms` + (a.first_token_ms != null ? ` · first word after ${Math.round(a.first_token_ms)} ms` : '');
+  card.append(h('div', { class: 'row spread' }, h('span', { class: 'small muted' }, meta),
+    h('button', { class: 'btn', onclick: () => copyAnswer(a) }, 'Copy answer')));
+}
+
+async function openSource(path) {
+  if (!S.archive?.entries.some((e) => e.path === path)) { toast('That file is not in this ZIP.', true); return; }
+  show('archive'); await selectFile(path);
+}
+
+async function copyAnswer(a) {
+  const lines = [a.text || '(no answer)', ''];
+  const seen = new Set();
+  for (const c of a.citations.filter((x) => x.support === 'verified')) {
+    const key = c.path + c.location; if (seen.has(key)) continue; seen.add(key);
+    lines.push(`Source: ${c.path}${c.location ? ' (' + c.location + ')' : ''}`);
+  }
+  lines.push(`Evidence: ${a.evidence.label}`);
+  try { await navigator.clipboard.writeText(lines.join('\n')); toast('Copied.'); } catch { toast('Could not copy to the clipboard.', true); }
+}
+
+// ------------------------------------------------------------------- models
+let unDl = null;
+async function renderModels() {
+  const root = clear($('#screen-models'));
+  root.append(h('h1', { id: 'h-models' }, 'Models'), h('p', { class: 'sub' }, 'Models are downloaded once and shared by every ZIP. Nothing is downloaded until you confirm the size.'));
+  let m;
+  try { m = S.models = await call('models'); } catch { return; }
+  const hw = m.hardware;
+  root.append(h('div', { class: 'card' }, h('h3', {}, 'This computer'), h('p', { class: 'small' }, hw.summary + ' · ' + fmtBytes(hw.free_disk_bytes) + ' free on the model disk' + (hw.accelerators.length ? ' · ' + hw.accelerators.join(', ') : '')),
+    h('p', { class: 'small muted' }, `Memory available for a model: ${fmtBytes(hw.model_budget_bytes)} (${hw.budget_explanation}). Stored in ${m.folder}`)));
+
+  const emb = m.models.find((x) => x.kind === 'embedding');
+  const rec = m.models.find((x) => x.recommended);
+  const haveGen = m.models.some((x) => x.kind === 'generation' && ['installed', 'present', 'imported'].includes(x.status));
+  const embNeeded = emb && !['installed', 'present'].includes(emb.status);
+  if (embNeeded || (!haveGen && rec)) {
+    const ids = [embNeeded ? emb.id : null, !haveGen && rec ? rec.id : null].filter(Boolean);
+    root.append(h('div', { class: 'banner' }, h('strong', {}, 'First-time setup'),
+      h('ul', { class: 'small' }, embNeeded ? h('li', {}, `Required for search by meaning: ${emb.name} (${fmtBytes(emb.download_bytes)})`) : null,
+        !haveGen && rec ? h('li', {}, `Recommended for answers on this computer: ${rec.name} ${rec.quantization} (${fmtBytes(rec.download_bytes)})`) : null),
+      h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: () => startDownload(ids) }, 'Download these…'), h('span', { class: 'small muted' }, 'You can also choose models yourself below.'))));
+  }
+  if (!m.native_backend) root.append(h('div', { class: 'banner small' }, 'This build of KnowZIP cannot run downloaded models itself yet. It will use a local Ollama server for answers if one is running; downloaded models are stored and verified for when the built-in runtime is available.'));
+
+  const dl = h('div', { id: 'dl-progress' }); root.append(dl);
+  const table = h('table', {}, h('thead', {}, h('tr', {}, ['Model', 'Size', 'License', 'Fit on this computer', 'Status', ''].map((x) => h('th', {}, x)))));
+  const body = h('tbody', {}); table.append(body);
+  const fitText = { comfortable: ['good', 'Comfortable'], fits: ['accent', 'Fits'], tight: ['warn', 'Tight'], too_large: ['bad', 'Too large'] };
+  const statusText = { not_installed: 'Not installed', partial: 'Partly downloaded', present: 'Present (not verified)', installed: 'Installed', corrupt: 'Corrupt', imported: 'Imported' };
+  for (const r of m.models) {
+    const installed = ['installed', 'present', 'imported'].includes(r.status);
+    const actions = h('div', { class: 'row' });
+    if (!installed) actions.append(h('button', { class: 'btn', onclick: () => startDownload([r.id]) }, r.status === 'partial' ? 'Resume' : 'Download…'));
+    if (installed && r.kind === 'generation' && !r.active) actions.append(h('button', { class: 'btn', onclick: () => useModel(r.id) }, 'Use'));
+    if (installed && r.status !== 'imported') actions.append(h('button', { class: 'btn', onclick: () => verifyModel(r.id) }, 'Verify'));
+    if (installed || r.status === 'corrupt') actions.append(h('button', { class: 'btn danger', onclick: () => removeModel(r) }, 'Remove'));
+    body.append(h('tr', {},
+      h('td', {}, h('strong', {}, r.name), ' ', h('span', { class: 'muted small' }, r.quantization), r.active ? h('span', { class: 'badge good' }, ' active') : null, r.recommended ? h('span', { class: 'badge accent' }, ' recommended') : null,
+        h('div', { class: 'small muted' }, r.publisher + ' · ' + r.runtime), r.notes ? h('div', { class: 'small muted' }, r.notes) : null),
+      h('td', {}, fmtBytes(r.download_bytes)), h('td', {}, r.license),
+      h('td', {}, r.fit ? [h('span', { class: 'badge ' + fitText[r.fit][0] }, fitText[r.fit][1]), h('div', { class: 'small muted' }, 'about ' + fmtBytes(r.memory_bytes) + ' of memory'), r.fit_notes.map((n) => h('div', { class: 'small muted' }, n))] : h('span', { class: 'muted' }, '—')),
+      h('td', {}, statusText[r.status], r.status_detail ? h('div', { class: 'small muted' }, r.status_detail) : null), h('td', {}, actions)));
+  }
+  root.append(h('div', { class: 'card', style: null }, table));
+  root.append(h('div', { class: 'row' }, h('button', { class: 'btn', onclick: importGguf }, 'Import your own GGUF model…'),
+    h('span', { class: 'small muted' }, 'Imported models are not verified against any publisher and their license is unknown.')));
+}
+
+async function startDownload(ids) {
+  let plan;
+  try { plan = await call('download_plan', { ids }); } catch { return; }
+  if (plan.bytes_to_download === 0) { toast('Already downloaded.'); return; }
+  const enough = plan.free_bytes > plan.bytes_to_download * 1.05;
+  const ok = await confirmDialog({
+    title: 'Download ' + fmtBytes(plan.bytes_to_download) + '?',
+    body: h('div', {}, h('ul', {}, plan.items.map((i) => h('li', {}, `${i.name}: ${fmtBytes(i.bytes)}, license ${i.license}, from ${i.source}`))),
+      h('p', {}, `Free space on this disk: ${fmtBytes(plan.free_bytes)}. Each file is checked against its published checksum before it is installed, and an interrupted download can be resumed.`),
+      !enough ? h('p', { class: 'small', style: null }, 'There may not be enough free space.') : null),
+    ok: 'Download',
+  });
+  if (!ok) return;
+  const box = clear($('#dl-progress'));
+  const text = h('div', {}, 'Starting…'), bar = h('div', { class: 'progress' }, h('div', {}));
+  box.append(h('div', { class: 'card' }, text, bar, h('button', { class: 'btn', onclick: () => invoke('cancel_download') }, 'Pause')));
+  unDl = await listen('download-progress', (e) => {
+    const p = e.payload; text.textContent = `${p.model}: ${p.file}  ${fmtBytes(p.overall_done)} of ${fmtBytes(p.overall_total)}`;
+    bar.firstChild.style.width = Math.round(100 * p.overall_done / Math.max(1, p.overall_total)) + '%';
+  });
+  try { await call('download', { ids, confirmedBytes: plan.bytes_to_download }); toast('Downloaded and verified.'); S.settings = null; }
+  catch (e) { if (!String(e).includes('cancelled')) toast(String(e), true); else toast('Paused. You can resume later.'); }
+  finally { unDl?.(); renderModels(); }
+}
+async function verifyModel(id) { try { const p = await call('verify_model', { id }); toast(p.length ? 'Problem: ' + p.join('; ') : 'Verified: files match their published checksums.', p.length > 0); renderModels(); } catch {} }
+async function useModel(id) { try { await call('use_model', { id }); toast('Now using this model.'); renderModels(); } catch {} }
+async function removeModel(r) {
+  if (await confirmDialog({ title: `Remove ${r.name}?`, body: `This frees ${fmtBytes(r.download_bytes)}. You can download it again later.`, ok: 'Remove', danger: true })) {
+    try { await call('remove_model', { id: r.id }); renderModels(); } catch {}
+  }
+}
+async function importGguf() {
+  const file = await call('pick_gguf'); if (!file) return;
+  const suggested = file.split(/[\\/]/).pop().replace(/\.gguf$/i, '');
+  const input = h('input', { type: 'text', id: 'imp-name', value: suggested, 'aria-label': 'Model name' });
+  const dlg = $('#confirm');
+  const name = await new Promise((resolve) => {
+    clear(dlg).append(h('h3', { id: 'confirm-title' }, 'Import model'), h('p', { class: 'small' }, 'KnowZIP copies the file into its model folder. It checks that it is a GGUF file but cannot verify who made it or what license applies.'), input,
+      h('menu', {}, h('button', { class: 'btn', onclick: () => dlg.close('cancel') }, 'Cancel'), h('button', { class: 'btn primary', onclick: () => dlg.close('ok') }, 'Import')));
+    dlg.onclose = () => resolve(dlg.returnValue === 'ok' ? input.value.trim() : null); dlg.showModal();
+  });
+  if (!name) return;
+  try { await call('import_gguf', { file, name }); toast('Imported.'); renderModels(); } catch {}
+}
+
+// ----------------------------------------------------------------- settings
+async function renderSettings() {
+  const root = clear($('#screen-settings'));
+  root.append(h('h1', { id: 'h-settings' }, 'Settings'));
+  const s = S.settings = await call('get_settings');
+  let m; try { m = S.models || await call('models'); } catch { m = null; }
+  const num = (key, min, max, step = 1) => h('input', { type: 'number', id: 's-' + key, value: s[key], min, max, step });
+  const sel = (key, opts) => h('select', { id: 's-' + key }, opts.map(([v, l]) => h('option', { value: v, selected: s[key] === v }, l)));
+  const field = (label, control, hint) => h('div', { class: 'field' }, h('label', { for: control.id }, label), control, hint ? h('div', { class: 'hint' }, hint) : null);
+  const folder = h('span', { class: 'mono', id: 's-folder' }, s.model_dir || (m ? m.folder : 'default folder'));
+  const form = h('div', { class: 'card' },
+    h('h3', {}, 'Models'),
+    h('div', { class: 'field' }, h('label', {}, 'Model storage folder'), h('div', { class: 'row' }, folder,
+      h('button', { class: 'btn', onclick: async () => { const p = await call('pick_folder', { title: 'Choose where models are stored' }); if (p) { s.model_dir = p; folder.textContent = p; } } }, 'Change…'),
+      h('button', { class: 'btn', onclick: () => { s.model_dir = null; folder.textContent = 'default folder'; } }, 'Use default')),
+      h('div', { class: 'hint' }, 'Models are large. Moving this does not move files already downloaded.')),
+    field('Where answers are generated', sel('backend', [['auto', 'Automatic'], ['native', 'Built-in (models downloaded by KnowZIP)'], ['ollama', 'Ollama on this computer']]), m && !m.native_backend ? 'This build has no built-in runtime, so Automatic uses Ollama.' : null),
+    field('Ollama model name', h('input', { type: 'text', id: 's-ollama_model', value: s.ollama_model })),
+    field('Ollama address', h('input', { type: 'text', id: 's-ollama_endpoint', value: s.ollama_endpoint }), 'Only addresses on this computer are accepted, so your documents are never sent elsewhere.'),
+    h('h3', {}, 'Performance'),
+    field('Processor use', sel('performance', [['efficient', 'Efficient (quiet, a quarter of the cores)'], ['balanced', 'Balanced'], ['maximum', 'Maximum (all cores)']])),
+    field('Graphics processor', sel('gpu', [['auto', 'Use it when available (Metal on Mac)'], ['cpuonly', 'Processor only']]), 'The Apple Neural Engine is not used yet.'),
+    field('Passages shown to the model', num('max_sources', 1, 8), 'Three worked best with small models: more passages made answers slower without making them more accurate.'),
+    field('Context size (tokens of source text)', num('context_tokens', 400, 16000, 100)),
+    field('Longest answer (tokens)', num('max_answer_tokens', 32, 2000, 10)),
+    h('div', { class: 'field row' }, h('input', { type: 'checkbox', id: 's-embed_by_default', checked: s.embed_by_default }), h('label', { for: 's-embed_by_default', style: null }, 'Include search by meaning when building an index')),
+    h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: save }, 'Save settings')));
+  async function save() {
+    const v = (id) => $('#s-' + id);
+    const next = { ...s, backend: v('backend').value, ollama_model: v('ollama_model').value, ollama_endpoint: v('ollama_endpoint').value, performance: v('performance').value, gpu: v('gpu').value,
+      max_sources: +v('max_sources').value, context_tokens: +v('context_tokens').value, max_answer_tokens: +v('max_answer_tokens').value, embed_by_default: v('embed_by_default').checked };
+    try { S.settings = await call('set_settings', { settings: next }); S.models = null; toast('Saved.'); renderSettings(); } catch {}
+  }
+  root.append(form);
+
+  root.append(h('div', { class: 'card' }, h('h3', {}, 'Privacy'),
+    h('ul', { class: 'small' },
+      h('li', {}, 'Your documents, questions and answers are processed on this computer only.'),
+      h('li', {}, 'No account, no analytics, no tracking.'),
+      h('li', {}, 'The only internet use is downloading models from Hugging Face, and only after you confirm the download. A local Ollama server, if you use one, runs on this computer.'),
+      h('li', {}, 'Files inside a ZIP are never opened or run, and links inside them are never followed.'))));
+
+  const cacheBox = h('div', { class: 'card' }, h('h3', {}, 'Cache'));
+  root.append(cacheBox);
+  const drawCache = async () => {
+    const c = await call('cache_info');
+    clear(cacheBox).append(h('h3', {}, 'Cache'), h('p', { class: 'small' }, `${plural(c.partial_files, 'unfinished download', 'unfinished downloads')} (${fmtBytes(c.partial_download_bytes)}) · ${plural(c.recent_archives, 'recent archive', 'recent archives')} remembered`),
+      h('button', { class: 'btn', onclick: async () => { if (await confirmDialog({ title: 'Clear cache?', body: 'Unfinished downloads are deleted (finished models are kept) and the recent list is emptied.', ok: 'Clear' })) { await call('clear_cache'); S.settings = null; drawCache(); } } }, 'Clear cache…'));
+  };
+  drawCache();
+  root.append(h('div', { class: 'card small muted' }, 'KnowZIP 0.1.0 · built-in model runtime: ' + (m ? (m.native_backend ? 'yes' : 'no') : 'unknown')));
+}
+
+// --------------------------------------------------------------------- boot
+show('home');

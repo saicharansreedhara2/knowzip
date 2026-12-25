@@ -1,0 +1,45 @@
+[package]
+name = "knowzip-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "KnowZIP desktop app"
+
+[lib]
+name = "knowzip_desktop"
+path = "src/lib.rs"
+
+[[bin]]
+name = "knowzip-desktop"
+path = "src/main.rs"
+
+[features]
+# In-process llama.cpp generation (needs cmake and a C++ toolchain).
+llama = ["knowzip-inference/llama"]
+# Apple GPU acceleration for llama.cpp.
+metal = ["llama", "knowzip-inference/metal"]
+
+[build-dependencies]
+tauri-build = "2.8.1"
+
+[dependencies]
+knowzip-answer = { version = "0.1.0", path = "../../../crates/answer" }
+knowzip-archive = { version = "0.1.0", path = "../../../crates/archive" }
+knowzip-extractor = { version = "0.1.0", path = "../../../crates/extractor" }
+knowzip-hardware-detection = { version = "0.1.0", path = "../../../crates/hardware-detection" }
+knowzip-indexer = { version = "0.1.0", path = "../../../crates/indexer" }
+knowzip-inference = { version = "0.1.0", path = "../../../crates/inference" }
+knowzip-knowledge = { version = "0.1.0", path = "../../../crates/knowledge" }
+knowzip-model-manager = { version = "0.1.0", path = "../../../crates/model-manager" }
+knowzip-retrieval = { version = "0.1.0", path = "../../../crates/retrieval" }
+knowzip-verifier = { version = "0.1.0", path = "../../../crates/verifier" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tauri = "2.13.1"
+tauri-plugin-dialog = "2.9.0"
+thiserror = "2.0.24"
+
+[dev-dependencies]
+serde_json = "1.0.157"
+tempfile = "3.27.0"
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }

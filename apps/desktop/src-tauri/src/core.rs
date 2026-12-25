@@ -1,0 +1,590 @@
+//! All app behaviour, free of any GUI dependency so it can be tested. The
+//! Tauri commands in `commands.rs` are thin wrappers around this.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::{atomic::AtomicBool, Arc, Mutex},
+};
+
+use knowzip_answer::{ask as ask_question, AskOptions, Level, Support};
+use knowzip_archive::{inspect, read_entry, read_entry_prefix, Limits};
+use knowzip_extractor::Registry;
+use knowzip_hardware_detection as hwd;
+use knowzip_indexer::{build_knowzip, index_existing_zip, BuildOptions, Progress, Stage};
+use knowzip_inference::{E5Embedder, HttpGenerator};
+use knowzip_knowledge::{Catalog, Embedder, Generator, Manifest, VectorStore, MANIFEST_PATH, VECTORS_PATH};
+use knowzip_model_manager as mm;
+use knowzip_retrieval::{fts_search, hybrid_search_weighted, route, Hit, VectorSearcher, FOUND_KEYWORD, FOUND_PARAGRAPH, FOUND_VECTOR};
+use knowzip_verifier::{verify, Depth, Status};
+
+use crate::dto::*;
+use crate::settings::{Backend, Gpu, Settings};
+
+/// The embedding model every semantic archive needs (catalogue id).
+pub const EMBEDDING_ID: &str = "multilingual-e5-small-int8";
+
+pub type CoreResult<T> = Result<T, String>;
+
+fn err<E: std::fmt::Display>(e: E) -> String {
+    e.to_string()
+}
+
+/// An open archive: its validated knowledge layer, ready to query.
+pub struct Session {
+    pub path: PathBuf,
+    pub dto: ArchiveDto,
+    catalog: Option<Mutex<Catalog>>,
+    vectors: Option<Arc<VectorStore>>,
+}
+
+pub struct Core {
+    dir: PathBuf,
+    settings: Mutex<Settings>,
+    session: Mutex<Option<Arc<Session>>>,
+    embedder: Mutex<Option<Arc<E5Embedder>>>,
+    native: Mutex<Option<(PathBuf, Arc<dyn Generator>)>>,
+}
+
+fn level_key(l: Level) -> &'static str {
+    match l {
+        Level::Strong => "strong",
+        Level::Moderate => "moderate",
+        Level::Weak => "weak",
+        Level::Insufficient => "insufficient",
+    }
+}
+
+fn found_by(bits: u8) -> Vec<String> {
+    let mut v = vec![];
+    if bits & FOUND_KEYWORD != 0 {
+        v.push("keyword".to_string());
+    }
+    if bits & (FOUND_VECTOR | FOUND_PARAGRAPH) != 0 {
+        v.push("meaning".to_string());
+    }
+    v
+}
+
+fn hit_dto(h: &Hit) -> HitDto {
+    HitDto {
+        path: h.chunk.path.clone(),
+        location: h.chunk.location.to_string(),
+        heading: h.chunk.heading.clone(),
+        snippet: h.snippet.clone(),
+        score: h.score,
+        found_by: found_by(h.found_by),
+    }
+}
+
+fn cap(s: &str, n: usize) -> String {
+    s.chars().take(n).collect()
+}
+
+impl Core {
+    pub fn new(config_dir: PathBuf) -> Self {
+        let settings = Settings::load(&config_dir);
+        Self { dir: config_dir, settings: Mutex::new(settings), session: Mutex::new(None), embedder: Mutex::new(None), native: Mutex::new(None) }
+    }
+
+    // ---------------------------------------------------------- settings
+
+    pub fn settings(&self) -> Settings {
+        self.settings.lock().unwrap().clone()
+    }
+
+    pub fn update_settings(&self, new: Settings) -> CoreResult<Settings> {
+        let new = new.sanitized();
+        let old_dir = self.model_root();
+        *self.settings.lock().unwrap() = new.clone();
+        new.save(&self.dir).map_err(err)?;
+        if self.model_root() != old_dir {
+            // A different model folder invalidates what we loaded from the old one.
+            *self.embedder.lock().unwrap() = None;
+            *self.native.lock().unwrap() = None;
+        }
+        Ok(new)
+    }
+
+    pub fn model_root(&self) -> PathBuf {
+        self.settings().model_dir.unwrap_or_else(mm::default_root)
+    }
+
+    fn store(&self) -> mm::ModelStore {
+        mm::ModelStore::new(self.model_root())
+    }
+
+    // ----------------------------------------------------------- archives
+
+    pub fn open_archive(&self, path: &Path) -> CoreResult<ArchiveDto> {
+        let limits = Limits::default();
+        let info = inspect(path, &limits).map_err(|e| format!("cannot open this ZIP: {e}"))?;
+        let mut entries: Vec<EntryDto> =
+            info.original_files().map(|e| EntryDto { path: e.name.clone(), size: e.size, compressed: e.compressed_size }).collect();
+        entries.sort_by_key(|e| e.path.to_lowercase());
+
+        let mut knowledge = KnowledgeDto {
+            status: "none".into(),
+            problems: vec![],
+            documents: 0,
+            chunks: 0,
+            semantic: SemanticDto { in_archive: false, model: None, available: false, note: None },
+            unsupported: vec![],
+        };
+        let (mut catalog, mut vectors) = (None, None);
+        match verify(path, Depth::Quick, &limits).map_err(err)? {
+            Status::NoKnowledgeLayer => {}
+            Status::Incompatible(why) => {
+                knowledge.status = "incompatible".into();
+                knowledge.problems = vec![why];
+            }
+            Status::Invalid(p) => {
+                knowledge.status = "damaged".into();
+                knowledge.problems = p;
+            }
+            Status::Valid(m) => {
+                knowledge.status = "ready".into();
+                knowledge.documents = m.document_count;
+                knowledge.chunks = m.chunk_count;
+                knowledge.unsupported = m.unsupported.iter().map(|u| UnsupportedDto { path: u.path.clone(), reason: u.reason.clone() }).collect();
+                catalog = Some(Mutex::new(Catalog::open_from_archive(path, &limits).map_err(err)?));
+                if let Some(e) = &m.embedding {
+                    knowledge.semantic = SemanticDto { in_archive: true, model: Some(format!("{} ({}d)", e.model, e.dimensions)), available: false, note: None };
+                    match self.ensure_embedder() {
+                        Ok(emb) if e.is_compatible_with(&emb.info()) => {
+                            let bytes = read_entry(path, VECTORS_PATH, &limits).map_err(err)?;
+                            vectors = Some(Arc::new(VectorStore::from_bytes(&bytes).map_err(err)?));
+                            knowledge.semantic.available = true;
+                        }
+                        Ok(_) => knowledge.semantic.note = Some("This archive was indexed with a different embedding model, so search by meaning is off. Keyword search still works.".into()),
+                        Err(why) => knowledge.semantic.note = Some(format!("Search by meaning is off: {why} Keyword search still works.")),
+                    }
+                }
+            }
+        }
+        let dto = ArchiveDto {
+            path: path.to_string_lossy().into_owned(),
+            name: path.file_name().map_or_else(|| "archive.zip".into(), |n| n.to_string_lossy().into_owned()),
+            size_bytes: fs::metadata(path).map(|m| m.len()).unwrap_or(0),
+            file_count: info.file_count,
+            uncompressed_bytes: info.total_size,
+            entries,
+            knowledge,
+        };
+        *self.session.lock().unwrap() = Some(Arc::new(Session { path: path.to_path_buf(), dto: dto.clone(), catalog, vectors }));
+        {
+            let mut s = self.settings.lock().unwrap();
+            s.note_recent(path);
+            let _ = s.save(&self.dir);
+        }
+        Ok(dto)
+    }
+
+    fn session(&self) -> CoreResult<Arc<Session>> {
+        self.session.lock().unwrap().clone().ok_or_else(|| "open a ZIP file first".to_string())
+    }
+
+    pub fn close_archive(&self) {
+        *self.session.lock().unwrap() = None;
+    }
+
+    pub fn preview(&self, entry: &str) -> CoreResult<PreviewDto> {
+        const MAX: usize = 200 * 1024;
+        let s = self.session()?;
+        let meta = s.dto.entries.iter().find(|e| e.path == entry).ok_or("that file is not in the archive")?;
+        let (bytes, truncated) = read_entry_prefix(&s.path, entry, MAX).map_err(err)?;
+        let is_text = !bytes.contains(&0) && (std::str::from_utf8(&bytes).is_ok() || std::str::from_utf8(&bytes[..bytes.len().saturating_sub(3)]).is_ok());
+        Ok(PreviewDto {
+            path: entry.to_string(),
+            size: meta.size,
+            kind: if is_text { "text" } else { "binary" }.into(),
+            text: if is_text { String::from_utf8_lossy(&bytes).into_owned() } else { String::new() },
+            truncated,
+        })
+    }
+
+    // ------------------------------------------------------------ search
+
+    /// Run `f` with the open archive's catalog and (if usable) vector searcher.
+    fn with_search<T>(&self, f: impl FnOnce(&Catalog, Option<&VectorSearcher<'_>>) -> CoreResult<T>) -> CoreResult<T> {
+        let s = self.session()?;
+        let cat = s.catalog.as_ref().ok_or("this ZIP has no search index yet; build one first")?.lock().unwrap();
+        match (&s.vectors, self.embedder.lock().unwrap().clone()) {
+            (Some(store), Some(emb)) => {
+                let searcher = VectorSearcher::with_store(store.clone(), &*emb);
+                f(&cat, Some(&searcher))
+            }
+            _ => f(&cat, None),
+        }
+    }
+
+    pub fn search(&self, query: &str, mode: &str, limit: usize) -> CoreResult<Vec<HitDto>> {
+        let limit = limit.clamp(1, 50);
+        self.with_search(|cat, vec| {
+            let hits = match (mode, vec) {
+                ("keyword", _) => fts_search(cat, query, limit).map_err(err)?,
+                ("meaning", Some(v)) => v.search(cat, query, limit).map_err(err)?,
+                ("meaning", None) => return Err("search by meaning is not available for this archive".into()),
+                _ => hybrid_search_weighted(cat, vec, query, limit, route(query).weights).map_err(err)?,
+            };
+            Ok(hits.iter().map(hit_dto).collect())
+        })
+    }
+
+    // --------------------------------------------------------------- Q&A
+
+    fn ensure_embedder(&self) -> Result<Arc<E5Embedder>, String> {
+        if let Some(e) = self.embedder.lock().unwrap().clone() {
+            return Ok(e);
+        }
+        let store = self.store();
+        let catalog = mm::Catalog::builtin();
+        let entry = catalog.get(EMBEDDING_ID).expect("embedding model is in the catalogue");
+        if !matches!(store.status(entry), mm::Status::Installed | mm::Status::Present) {
+            return Err("the embedding model is not installed (open Models and install \"multilingual-e5-small\").".into());
+        }
+        let e = Arc::new(E5Embedder::load(&store.model_dir(EMBEDDING_ID)).map_err(err)?);
+        *self.embedder.lock().unwrap() = Some(e.clone());
+        Ok(e)
+    }
+
+    /// Pick a generation backend according to the settings.
+    fn generator(&self, on_status: &mut dyn FnMut(&str)) -> CoreResult<Option<(Arc<dyn Generator>, String)>> {
+        let s = self.settings();
+        if s.backend != Backend::Ollama {
+            if let Some(g) = self.native_generator(&s, on_status)? {
+                let id = g.model_id();
+                return Ok(Some((g, id)));
+            }
+            if s.backend == Backend::Native {
+                return Err(if cfg!(feature = "llama") {
+                    "no model is selected: open Models and choose one to use.".to_string()
+                } else {
+                    "this build of KnowZIP cannot run models itself; choose the Ollama backend in Settings.".to_string()
+                });
+            }
+        }
+        let http = HttpGenerator::ollama(&s.ollama_model).with_base_url(&s.ollama_endpoint);
+        if http.is_available() {
+            let id = http.model_id();
+            return Ok(Some((Arc::new(http), id)));
+        }
+        Ok(None)
+    }
+
+    #[cfg(feature = "llama")]
+    fn native_generator(&self, s: &Settings, on_status: &mut dyn FnMut(&str)) -> CoreResult<Option<Arc<dyn Generator>>> {
+        let store = self.store();
+        let catalog = mm::Catalog::builtin();
+        let Some(path) = store.active(mm::Kind::Generation).and_then(|id| store.primary_file(&catalog, &id)) else { return Ok(None) };
+        let mut cache = self.native.lock().unwrap();
+        if let Some((p, g)) = cache.as_ref() {
+            if *p == path {
+                return Ok(Some(g.clone()));
+            }
+        }
+        on_status("Loading the model. The very first time on a Mac this can take about 20 seconds while the graphics processor is prepared.");
+        let opts = knowzip_inference::LlamaOptions {
+            threads: s.threads(),
+            gpu_layers: if s.gpu == Gpu::CpuOnly { 0 } else { knowzip_inference::LlamaOptions::default().gpu_layers },
+            ..Default::default()
+        };
+        let g: Arc<dyn Generator> = Arc::new(knowzip_inference::LlamaGenerator::load(&path, opts).map_err(err)?);
+        *cache = Some((path, g.clone()));
+        Ok(Some(g))
+    }
+
+    #[cfg(not(feature = "llama"))]
+    fn native_generator(&self, _s: &Settings, _on_status: &mut dyn FnMut(&str)) -> CoreResult<Option<Arc<dyn Generator>>> {
+        let _ = (&self.native, Gpu::Auto);
+        Ok(None)
+    }
+
+    pub fn ask(&self, question: &str, previous: Option<String>, on_status: &mut dyn FnMut(&str), on_token: &mut dyn FnMut(&str) -> bool) -> CoreResult<AnswerDto> {
+        let q = question.trim();
+        if q.is_empty() {
+            return Err("type a question first".into());
+        }
+        let s = self.settings();
+        on_status("Looking through the files…");
+        let gen = self.generator(on_status)?;
+        let opts = AskOptions {
+            max_tokens: s.max_answer_tokens,
+            context_tokens: s.context_tokens,
+            max_sources: Some(s.max_sources),
+            retrieval_hint: previous,
+            ..Default::default()
+        };
+        let mut first = true;
+        let ans = self.with_search(|cat, vec| {
+            ask_question(cat, vec, gen.as_ref().map(|(g, _)| g.as_ref()), q, &opts, &mut |t| {
+                if std::mem::take(&mut first) {
+                    on_status("Writing the answer…");
+                }
+                on_token(t)
+            })
+            .map_err(err)
+        })?;
+
+        let mut citations: Vec<CitationDto> = vec![];
+        if let Some(v) = &ans.validation {
+            for c in v.sentences.iter().flat_map(|s| s.citations.iter()) {
+                let support = match c.support {
+                    Support::Supported => "verified",
+                    Support::Unsupported => "unsupported",
+                    Support::UnknownSource => "unknown",
+                };
+                if citations.iter().any(|x| x.n == c.source && x.support == support && x.passage == c.passage) {
+                    continue;
+                }
+                citations.push(CitationDto {
+                    n: c.source,
+                    path: c.path.clone(),
+                    location: c.location.as_ref().map(|l| l.to_string()),
+                    support: support.into(),
+                    matched_by_verification: c.auto,
+                    passage: c.passage.clone(),
+                });
+            }
+        }
+        Ok(AnswerDto {
+            question: q.to_string(),
+            text: ans.text.clone(),
+            abstained: ans.abstained,
+            used_model: ans.used_llm,
+            model: ans.model.clone(),
+            query_type: format!("{:?}", ans.plan.kind),
+            evidence: EvidenceDto {
+                level: level_key(ans.evidence.level).into(),
+                label: ans.evidence.level.label().into(),
+                reasons: ans.evidence.reasons.clone(),
+                relevance: ans.evidence.relevance,
+                coverage: ans.evidence.coverage,
+                citation_validity: ans.evidence.citation_validity,
+                conflicts: ans.evidence.conflicts.clone(),
+                ambiguous: ans.evidence.ambiguous,
+            },
+            citations,
+            sources: ans.sources.iter().map(|s| SourceDto { n: s.n, path: s.path.clone(), location: s.location.to_string(), text: cap(&s.text, 700) }).collect(),
+            retrieve_ms: ans.timings.retrieve_ms,
+            first_token_ms: ans.timings.first_token_ms,
+            generate_ms: ans.timings.generate_ms,
+        })
+    }
+
+    // ---------------------------------------------------------- indexing
+
+    fn build_embedder(&self, embed: bool) -> CoreResult<Option<Arc<E5Embedder>>> {
+        if embed { self.ensure_embedder().map(Some) } else { Ok(None) }
+    }
+
+    fn progress_dto(p: &Progress) -> ProgressDto {
+        ProgressDto {
+            stage: match p.stage {
+                Stage::Discovery => "discovery",
+                Stage::Indexing => "indexing",
+                Stage::Embedding => "embedding",
+                Stage::Packaging => "packaging",
+                Stage::Verifying => "verifying",
+            }
+            .into(),
+            done: p.done,
+            total: p.total,
+            current: p.current.clone(),
+        }
+    }
+
+    /// Add a knowledge layer to an existing ZIP. The original file is never
+    /// touched: a new archive is written to `out`.
+    pub fn index_archive(&self, src: &Path, out: &Path, embed: bool, on_progress: &mut dyn FnMut(ProgressDto), cancel: &AtomicBool) -> CoreResult<ArchiveDto> {
+        if out == src {
+            return Err("choose a different file name: KnowZIP never overwrites your original ZIP".into());
+        }
+        let emb = self.build_embedder(embed)?;
+        let e = emb.as_ref().map(|e| e.as_ref() as &dyn Embedder);
+        index_existing_zip(src, out, &BuildOptions::default(), &Registry::default(), e, cancel, &mut |p| on_progress(Self::progress_dto(&p))).map_err(err)?;
+        self.open_archive(out)
+    }
+
+    pub fn create_archive(&self, folder: &Path, out: &Path, embed: bool, on_progress: &mut dyn FnMut(ProgressDto), cancel: &AtomicBool) -> CoreResult<ArchiveDto> {
+        let emb = self.build_embedder(embed)?;
+        let e = emb.as_ref().map(|e| e.as_ref() as &dyn Embedder);
+        build_knowzip(folder, out, &BuildOptions::default(), &Registry::default(), e, cancel, &mut |p| on_progress(Self::progress_dto(&p))).map_err(err)?;
+        self.open_archive(out)
+    }
+
+    // ------------------------------------------------------------ models
+
+    pub fn models(&self) -> ModelsDto {
+        let root = self.model_root();
+        let store = mm::ModelStore::new(&root);
+        let catalog = mm::Catalog::builtin();
+        let hw = hwd::detect(&root);
+        let ctx = self.settings().context_tokens.max(2048) as u64 * 2;
+        let rec = mm::recommend(&catalog, &hw, ctx.max(4096));
+        let mut rows: Vec<ModelRowDto> = catalog
+            .models
+            .iter()
+            .map(|m| {
+                let (status, detail) = match store.status(m) {
+                    mm::Status::NotInstalled => ("not_installed", None),
+                    mm::Status::Partial { bytes } => ("partial", Some(format!("{bytes} bytes downloaded so far"))),
+                    mm::Status::Present => ("present", Some("files are there but have not been verified yet".to_string())),
+                    mm::Status::Installed => ("installed", None),
+                    mm::Status::Corrupt(p) => ("corrupt", Some(p.join("; "))),
+                };
+                let a = rec.ranked.iter().find(|a| a.id == m.id);
+                ModelRowDto {
+                    id: m.id.clone(),
+                    kind: format!("{:?}", m.kind).to_lowercase(),
+                    name: m.name.clone(),
+                    publisher: m.publisher.clone(),
+                    license: m.license.clone(),
+                    quantization: m.quantization.clone(),
+                    tier: format!("{:?}", m.tier).to_lowercase(),
+                    runtime: m.runtime.clone(),
+                    notes: m.notes.clone(),
+                    download_bytes: m.download_bytes(),
+                    status: status.into(),
+                    status_detail: detail,
+                    active: store.active(m.kind).as_deref() == Some(m.id.as_str()),
+                    recommended: rec.pick.as_deref() == Some(m.id.as_str()),
+                    fit: a.map(|a| match a.verdict {
+                        mm::Verdict::Comfortable => "comfortable",
+                        mm::Verdict::Fits => "fits",
+                        mm::Verdict::Tight => "tight",
+                        mm::Verdict::TooLarge => "too_large",
+                    }
+                    .to_string()),
+                    memory_bytes: a.map(|a| a.required_bytes),
+                    fit_notes: a.map(|a| a.notes.clone()).unwrap_or_default(),
+                }
+            })
+            .collect();
+        for c in store.custom_models() {
+            rows.push(ModelRowDto {
+                id: c.id.clone(),
+                kind: "generation".into(),
+                name: c.display_name.clone(),
+                publisher: "imported by you".into(),
+                license: c.license.clone(),
+                quantization: "custom".into(),
+                tier: "optional".into(),
+                runtime: "llama.cpp (GGUF)".into(),
+                notes: "Not verified against any publisher. Check its license yourself.".into(),
+                download_bytes: c.size_bytes,
+                status: "imported".into(),
+                status_detail: None,
+                active: store.active(mm::Kind::Generation).as_deref() == Some(c.id.as_str()),
+                recommended: false,
+                fit: None,
+                memory_bytes: None,
+                fit_notes: vec![],
+            });
+        }
+        let accel = hw.accelerators.iter().map(|a| format!("{a:?}")).collect();
+        ModelsDto {
+            folder: root.to_string_lossy().into_owned(),
+            hardware: HardwareDto {
+                summary: format!("{} {} ({}), {} cores, {:.1} GiB RAM", hw.os, hw.os_version, hw.arch, hw.physical_cores, hwd::gib(hw.total_ram_bytes)),
+                os: hw.os.clone(),
+                arch: hw.arch.clone(),
+                cpu: hw.cpu_brand.clone(),
+                cores: hw.physical_cores,
+                ram_bytes: hw.total_ram_bytes,
+                free_ram_bytes: hw.available_ram_bytes,
+                free_disk_bytes: hw.free_disk_bytes,
+                accelerators: accel,
+                model_budget_bytes: rec.budget.bytes,
+                budget_explanation: rec.budget.explanation.clone(),
+            },
+            recommended: rec.pick.clone(),
+            models: rows,
+            native_backend: cfg!(feature = "llama"),
+        }
+    }
+
+    pub fn download_plan(&self, ids: &[String]) -> CoreResult<PlanDto> {
+        let catalog = mm::Catalog::builtin();
+        let entries = ids.iter().map(|i| catalog.get(i).cloned().ok_or_else(|| format!("unknown model {i}"))).collect::<Result<Vec<_>, _>>()?;
+        let root = self.model_root();
+        let plan = mm::DownloadPlan::new(&mm::ModelStore::new(&root), entries.clone());
+        Ok(PlanDto {
+            items: entries
+                .iter()
+                .map(|m| PlanItemDto { id: m.id.clone(), name: format!("{} ({})", m.name, m.quantization), bytes: m.download_bytes(), license: m.license.clone(), source: format!("huggingface.co/{}", m.source.repo) })
+                .collect(),
+            bytes_to_download: plan.bytes_to_download,
+            free_bytes: hwd::free_disk_for(&root),
+        })
+    }
+
+    /// Download after the user confirmed `confirmed_bytes` (the total the UI showed).
+    pub fn download(&self, ids: &[String], confirmed_bytes: u64, on_progress: &mut dyn FnMut(DownloadProgressDto), cancel: &AtomicBool) -> CoreResult<()> {
+        let catalog = mm::Catalog::builtin();
+        let entries = ids.iter().map(|i| catalog.get(i).cloned().ok_or_else(|| format!("unknown model {i}"))).collect::<Result<Vec<_>, _>>()?;
+        let store = self.store();
+        let approved = mm::DownloadPlan::new(&store, entries).approve(confirmed_bytes).map_err(err)?;
+        mm::download(&store, &approved, &mut |p| on_progress(DownloadProgressDto { model: p.model.clone(), file: p.file.clone(), overall_done: p.overall_done, overall_total: p.overall_total }), cancel).map_err(err)?;
+        *self.embedder.lock().unwrap() = None; // pick up newly installed files
+        Ok(())
+    }
+
+    pub fn verify_model(&self, id: &str) -> CoreResult<Vec<String>> {
+        let catalog = mm::Catalog::builtin();
+        let m = catalog.get(id).ok_or("unknown model")?;
+        self.store().verify(m).map_err(err)
+    }
+
+    pub fn use_model(&self, id: &str) -> CoreResult<()> {
+        self.store().set_active(&mm::Catalog::builtin(), id).map_err(err)
+    }
+
+    pub fn remove_model(&self, id: &str) -> CoreResult<u64> {
+        let freed = self.store().remove(id).map_err(err)?;
+        *self.embedder.lock().unwrap() = None;
+        *self.native.lock().unwrap() = None;
+        Ok(freed)
+    }
+
+    pub fn import_gguf(&self, file: &Path, name: &str) -> CoreResult<String> {
+        Ok(self.store().import_gguf(file, name).map_err(err)?.id)
+    }
+
+    // ------------------------------------------------------------- cache
+
+    pub fn cache_info(&self) -> CacheDto {
+        let (mut bytes, mut files) = (0, 0);
+        for entry in fs::read_dir(self.model_root()).into_iter().flatten().flatten() {
+            for f in fs::read_dir(entry.path()).into_iter().flatten().flatten() {
+                if f.file_name().to_string_lossy().ends_with(".part") {
+                    bytes += f.metadata().map(|m| m.len()).unwrap_or(0);
+                    files += 1;
+                }
+            }
+        }
+        CacheDto { partial_download_bytes: bytes, partial_files: files, recent_archives: self.settings().recent.len() }
+    }
+
+    /// Remove unfinished downloads and the recent-archives list.
+    pub fn clear_cache(&self) -> CoreResult<CacheDto> {
+        for entry in fs::read_dir(self.model_root()).into_iter().flatten().flatten() {
+            for f in fs::read_dir(entry.path()).into_iter().flatten().flatten() {
+                if f.file_name().to_string_lossy().ends_with(".part") {
+                    let _ = fs::remove_file(f.path());
+                }
+            }
+        }
+        let mut s = self.settings();
+        s.recent.clear();
+        self.update_settings(s)?;
+        Ok(self.cache_info())
+    }
+
+    /// The manifest of the open archive, for diagnostics.
+    pub fn manifest(&self) -> CoreResult<Manifest> {
+        let s = self.session()?;
+        let bytes = read_entry(&s.path, MANIFEST_PATH, &Limits::default()).map_err(err)?;
+        Manifest::from_slice(&bytes).map_err(err)
+    }
+}

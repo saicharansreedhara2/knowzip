@@ -177,3 +177,24 @@ pub fn for_each_file(
     }
     Ok(skipped)
 }
+
+/// First `max_bytes` of an entry (for previews). Never decompresses more
+/// than that, so previewing a huge or hostile file is cheap. Returns the bytes
+/// and whether the entry was longer than what was returned.
+pub fn read_entry_prefix(archive: &Path, name: &str, max_bytes: usize) -> Result<(Vec<u8>, bool)> {
+    let wanted = normalize_entry_name(name)?;
+    let mut zip = ZipArchive::new(BufReader::new(File::open(archive)?))?;
+    for i in 0..zip.len() {
+        let f = zip.by_index(i)?;
+        if normalize_entry_name(&f.name()?)? == wanted {
+            if f.is_dir() {
+                return Err(Error::NotFound(wanted));
+            }
+            let total = f.size();
+            let mut out = Vec::new();
+            f.take(max_bytes as u64).read_to_end(&mut out)?;
+            return Ok((out, total > max_bytes as u64));
+        }
+    }
+    Err(Error::NotFound(wanted))
+}
