@@ -46,6 +46,9 @@ pub enum Outcome {
     Failed { kind: &'static str, reason: String },
 }
 
+/// No file may yield more text than this, whatever its size on disk.
+pub const MAX_EXTRACTED_TEXT: usize = 128 << 20;
+
 pub struct Registry {
     extractors: Vec<Box<dyn Extractor>>,
 }
@@ -75,7 +78,17 @@ impl Registry {
         self.extractors.insert(0, e);
     }
 
+    /// Like [`extract`](Self::extract) but panics propagate. For fuzzing and
+    /// tests: a panic is a bug even though `extract` would contain it.
+    pub fn extract_unguarded(&self, path: &str, bytes: &[u8]) -> Outcome {
+        self.run(path, bytes, false)
+    }
+
     pub fn extract(&self, path: &str, bytes: &[u8]) -> Outcome {
+        self.run(path, bytes, true)
+    }
+
+    fn run(&self, path: &str, bytes: &[u8], guard: bool) -> Outcome {
         let ext = path.rsplit('/').next().and_then(|f| f.rsplit_once('.')).map(|(_, e)| e.to_ascii_lowercase());
         let Some(ext) = ext else {
             return Outcome::Unsupported("no file extension".into());
@@ -84,9 +97,15 @@ impl Registry {
             return Outcome::Unsupported(format!("no extractor for .{ext} files"));
         };
         // Parsers run on untrusted input; a panic in one must not take down the app.
-        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ex.extract(bytes)));
+        let run = if guard { std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ex.extract(bytes))) } else { Ok(ex.extract(bytes)) };
         match run {
-            Ok(Ok(segments)) => Outcome::Extracted { kind: ex.kind(), segments },
+            Ok(Ok(segments)) => {
+                let total: usize = segments.iter().map(|s| s.text.len()).sum();
+                if total > MAX_EXTRACTED_TEXT {
+                    return Outcome::Failed { kind: ex.kind(), reason: format!("extracted text is larger than {MAX_EXTRACTED_TEXT} bytes; file not indexed") };
+                }
+                Outcome::Extracted { kind: ex.kind(), segments }
+            }
             Ok(Err(e)) => Outcome::Failed { kind: ex.kind(), reason: e.0 },
             Err(_) => Outcome::Failed { kind: ex.kind(), reason: "parser crashed on this file".into() },
         }

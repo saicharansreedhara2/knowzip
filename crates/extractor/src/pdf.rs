@@ -8,22 +8,29 @@ use crate::{ExtractError, Extractor, Segment};
 /// if no page has text at all.
 pub struct Pdf;
 
-/// A line with digits masked, so "Page 3 of 9" and "Page 4 of 9" compare equal.
-fn shape(line: &str) -> String {
-    line.chars().map(|c| if c.is_ascii_digit() { '#' } else { c }).collect()
+/// "7", "Page 7", "page 7 of 12", "7/12", "- 7 -": a page number, whatever the number.
+fn is_page_number(line: &str) -> bool {
+    let l: String = line.to_lowercase().chars().filter(|c| !matches!(c, '-' | '–' | '—' | '.' | '[' | ']' | '(' | ')')).collect();
+    let l = l.trim();
+    let l = l.strip_prefix("page").unwrap_or(l).trim();
+    let mut parts = l.splitn(2, |c: char| c == '/' || c == 'o').map(str::trim);
+    let first = parts.next().unwrap_or("");
+    let rest = parts.next().map(|r| r.trim_start_matches('f').trim());
+    !first.is_empty() && first.len() <= 4 && first.chars().all(|c| c.is_ascii_digit()) && rest.is_none_or(|r| r.is_empty() || (r.len() <= 4 && r.chars().all(|c| c.is_ascii_digit())))
 }
 
-/// Short lines that recur on most pages (running headers, footers, page
-/// numbers) are not content and would pollute search and answers. Needs at
-/// least three pages to judge, and only ever removes short lines.
+/// Short lines that appear verbatim on most pages (running headers and
+/// footers) are not content and would pollute search and answers. Needs at
+/// least three pages to judge and only matches exact repeats, so page-specific
+/// lines that merely differ in a number ("Invoice 1001", "Invoice 1002") stay.
 fn repeated_lines(pages: &[(u32, Vec<String>)]) -> std::collections::HashSet<String> {
     let mut found = std::collections::HashSet::new();
     if pages.len() < 3 {
         return found;
     }
-    let mut counts: std::collections::HashMap<String, usize> = Default::default();
+    let mut counts: std::collections::HashMap<&str, usize> = Default::default();
     for (_, lines) in pages {
-        let uniq: std::collections::HashSet<String> = lines.iter().filter(|l| l.chars().count() <= 80).map(|l| shape(l)).collect();
+        let uniq: std::collections::HashSet<&str> = lines.iter().filter(|l| l.chars().count() <= 80).map(String::as_str).collect();
         for u in uniq {
             *counts.entry(u).or_default() += 1;
         }
@@ -31,7 +38,7 @@ fn repeated_lines(pages: &[(u32, Vec<String>)]) -> std::collections::HashSet<Str
     let threshold = (pages.len() * 3).div_ceil(5); // 60% of pages
     for (line, n) in counts {
         if n >= threshold {
-            found.insert(line);
+            found.insert(line.to_string());
         }
     }
     found
@@ -59,7 +66,7 @@ impl Extractor for Pdf {
         let repeated = repeated_lines(&raw);
         let mut out = Vec::new();
         for (number, lines) in raw {
-            let text = lines.into_iter().filter(|l| !repeated.contains(&shape(l))).collect::<Vec<_>>().join("\n");
+            let text = lines.into_iter().filter(|l| !repeated.contains(l) && !(pages.len() >= 3 && is_page_number(l))).collect::<Vec<_>>().join("\n");
             if !text.is_empty() {
                 out.push(Segment { location: Location::Page { number }, heading: None, text });
             }

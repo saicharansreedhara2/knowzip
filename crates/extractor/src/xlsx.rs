@@ -3,7 +3,7 @@ use std::io::Cursor;
 use calamine::{open_workbook_auto_from_rs, Reader};
 use knowzip_knowledge::Location;
 
-use crate::{ExtractError, Extractor, Segment};
+use crate::{xml_util::open_zip, ExtractError, Extractor, Segment};
 
 const ROWS_PER_SEGMENT: usize = 25;
 
@@ -33,6 +33,11 @@ impl Extractor for Spreadsheet {
         &["xlsx", "xlsm", "xls", "ods"]
     }
     fn extract(&self, bytes: &[u8]) -> Result<Vec<Segment>, ExtractError> {
+        // xlsx/xlsm/ods are ZIP containers: judge their unpacked size before the
+        // spreadsheet reader loads whole sheets into memory. (Legacy .xls is not a ZIP.)
+        if bytes.starts_with(b"PK") {
+            open_zip(bytes)?;
+        }
         let mut wb = open_workbook_auto_from_rs(Cursor::new(bytes))
             .map_err(|e| ExtractError(format!("cannot open workbook: {e}")))?;
         let mut out = Vec::new();

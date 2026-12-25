@@ -103,6 +103,7 @@ impl Extractor for HtmlDoc {
         &["html", "htm", "xhtml"]
     }
     fn extract(&self, bytes: &[u8]) -> Result<Vec<Segment>, ExtractError> {
+        crate::xml_util::check_nesting(bytes, true)?;
         let doc = Html::parse_document(decode_text(bytes)?);
         let body = Selector::parse("body").expect("valid selector");
         let root = doc.select(&body).next().unwrap_or_else(|| doc.root_element());

@@ -206,3 +206,31 @@ fn oversized_files_stream_through_unindexed_and_cancel_cleans_up() {
     assert!(matches!(r, Err(Error::Cancelled)), "{r:?}");
     assert!(!cancelled.exists() && !d.path().join("c.zip.tmp").exists());
 }
+
+#[test]
+fn degenerate_text_cannot_produce_giant_chunks_and_big_files_are_capped_and_reported() {
+    use knowzip_indexer::MAX_CHUNK_BYTES;
+    // a 3 MB "word" and a multibyte run with no whitespace
+    for text in ["a".repeat(3 << 20), "é€漢".repeat(400_000), format!("{} tail", "x".repeat(100_000))] {
+        let chunks = chunk_text(&text, &ChunkConfig::default());
+        assert!(chunks.iter().all(|c| c.text.len() <= MAX_CHUNK_BYTES), "oversized chunk");
+        assert!(chunks.iter().all(|c| text.get(c.byte_start..c.byte_end) == Some(c.text.as_str())), "exact slices (and valid UTF-8 boundaries)");
+        let covered: usize = chunks.iter().map(|c| c.text.len()).sum();
+        assert!(covered >= text.len() - chunks.len() * 2, "nothing is dropped");
+    }
+    // normal text is unaffected (cap sits far above normal chunk size)
+    let normal = "word ".repeat(2000);
+    assert!(chunk_text(&normal, &ChunkConfig::default()).iter().all(|c| c.text.len() < 2000));
+
+    // a file with more passages than the limit is archived whole, searchable up to the limit, and reported
+    let d = tempdir().unwrap();
+    let src = d.path().join("src");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("big.txt"), (0..400).map(|i| format!("Paragraph {i} about quokkas.")).collect::<Vec<_>>().join("\n\n")).unwrap();
+    let opts = BuildOptions { chunking: ChunkConfig { target_tokens: 10, max_tokens: 12, overlap_tokens: 0 }, max_chunks_per_file: 50, ..Default::default() };
+    let out = d.path().join("k.zip");
+    let s = build_knowzip(&src, &out, &opts, &Registry::default(), None, &AtomicBool::new(false), &mut |_| {}).unwrap();
+    assert_eq!(s.chunks, 50);
+    assert!(s.unsupported.iter().any(|u| u.path == "big.txt" && u.reason.contains("first 50 passages")), "{:?}", s.unsupported);
+    assert!(matches!(verify(&out, Depth::Full, &Limits::default()).unwrap(), Status::Valid(_)));
+}

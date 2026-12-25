@@ -20,6 +20,45 @@ pub struct RawChunk {
     pub byte_end: usize,
 }
 
+/// Hard upper bound on one chunk's size. Normal chunks are about 1.5 KB; this
+/// only matters for degenerate input (a 20 MB "word", a 50 MB table cell) that
+/// would otherwise reach the embedder as a single enormous string.
+pub const MAX_CHUNK_BYTES: usize = 8 * 1024;
+
+/// Split an over-long chunk into pieces of at most `MAX_CHUNK_BYTES`,
+/// preferring to break at whitespace. Pieces stay exact slices of `text`.
+fn split_oversized(text: &str, c: RawChunk, out: &mut Vec<RawChunk>) {
+    if c.byte_end - c.byte_start <= MAX_CHUNK_BYTES {
+        out.push(c);
+        return;
+    }
+    let (mut start, end) = (c.byte_start, c.byte_end);
+    while start < end {
+        let mut cut = (start + MAX_CHUNK_BYTES).min(end);
+        while !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        if cut < end {
+            let floor = start + MAX_CHUNK_BYTES * 4 / 5;
+            let mut f = floor.min(cut);
+            while !text.is_char_boundary(f) {
+                f += 1;
+            }
+            if let Some(p) = text[f..cut].rfind(char::is_whitespace) {
+                cut = f + p;
+            }
+        }
+        if cut <= start {
+            cut = (start + 1..=end).find(|i| text.is_char_boundary(*i)).unwrap_or(end);
+        }
+        let piece = &text[start..cut];
+        if !piece.trim().is_empty() {
+            out.push(RawChunk { text: piece.to_string(), byte_start: start, byte_end: cut });
+        }
+        start = cut;
+    }
+}
+
 pub fn estimate_tokens(text: &str) -> usize {
     (text.split_whitespace().count() * 4).div_ceil(3)
 }
@@ -80,6 +119,14 @@ fn word_spans(text: &str, start: usize, end: usize) -> Vec<(usize, usize)> {
 /// Pack paragraphs into ~target-sized chunks with paragraph-level overlap;
 /// paragraphs longer than `max_tokens` fall back to overlapping word windows.
 pub fn chunk_text(text: &str, cfg: &ChunkConfig) -> Vec<RawChunk> {
+    let mut out = Vec::new();
+    for c in chunk_text_uncapped(text, cfg) {
+        split_oversized(text, c, &mut out);
+    }
+    out
+}
+
+fn chunk_text_uncapped(text: &str, cfg: &ChunkConfig) -> Vec<RawChunk> {
     let (target, max, overlap) = (words(cfg.target_tokens), words(cfg.max_tokens), words(cfg.overlap_tokens));
     let paras = paragraphs(text);
     let n = paras.len();

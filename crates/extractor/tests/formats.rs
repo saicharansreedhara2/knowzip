@@ -228,6 +228,10 @@ fn pdf_running_headers_footers_and_page_numbers_are_removed() {
     // two pages are too few to tell a header from content: nothing is removed
     let two = ok("t.pdf", &pdf_lines(&pages[..2]));
     assert!(two[0].text.contains("ACME CONFIDENTIAL"));
+    // a line that differs per page only by a number is content, not a running header
+    let inv: Vec<Vec<&str>> = (1001..=1004).map(|n| vec!["Invoice", "Amount due", "Thanks"]).zip(1001..=1004).map(|(mut l, n)| { l[0] = Box::leak(format!("Invoice {n}").into_boxed_str()); l }).collect();
+    let invoices = ok("inv.pdf", &pdf_lines(&inv));
+    assert!(invoices.iter().enumerate().all(|(i, s)| s.text.contains(&format!("Invoice {}", 1001 + i))), "{invoices:?}");
     // a line that is repeated on only some pages is content
     let some = ok("u.pdf", &pdf_lines(&[vec!["Note: see appendix", "Alpha"], vec!["Beta"], vec!["Gamma"], vec!["Delta"], vec!["Epsilon"]]));
     assert!(some[0].text.contains("Note: see appendix"));
@@ -258,4 +262,21 @@ fn the_projects_own_spec_rtf_is_searchable_text() {
     assert!(t.contains("ZIP Slip") && t.contains("Qwen3 0.6B") && t.contains("Reciprocal Rank Fusion"), "spec text should be readable");
     assert!(!t.contains("fonttbl") && !t.contains(r"\rtf1") && !t.contains("expandedcolortbl"));
     assert!(t.len() > 20_000, "{}", t.len());
+}
+
+#[test]
+fn absurdly_deep_markup_is_refused_but_normal_nesting_is_fine() {
+    let reg = Registry::default();
+    let deep = format!("<html><body>{}x{}</body></html>", "<div>".repeat(5000), "</div>".repeat(5000));
+    assert!(matches!(reg.extract("deep.html", deep.as_bytes()), Outcome::Failed { ref reason, .. } if reason.contains("nested")), "html");
+    let deep = format!("<r>{}x{}</r>", "<a>".repeat(5000), "</a>".repeat(5000));
+    assert!(matches!(reg.extract("deep.xml", deep.as_bytes()), Outcome::Failed { .. }), "xml");
+    // 200 levels is ordinary: still extracted
+    let ok_html = format!("<body>{}real text{}</body>", "<div>".repeat(200), "</div>".repeat(200));
+    assert!(matches!(reg.extract("ok.html", ok_html.as_bytes()), Outcome::Extracted { .. }));
+    // void tags, comments, scripts and self-closing tags do not count as nesting
+    let tricky = format!("<body>{}{}{}<p>hello</p></body>", "<br>".repeat(3000), "<!-- <div><div><div> -->".repeat(500), "<script>if (a<b) { '<div><div>' }</script>".repeat(300));
+    assert!(matches!(reg.extract("tricky.html", tricky.as_bytes()), Outcome::Extracted { .. }));
+    let sc = format!("<r>{}</r>", "<a/>".repeat(5000));
+    assert!(matches!(reg.extract("flat.xml", sc.as_bytes()), Outcome::Extracted { .. }));
 }

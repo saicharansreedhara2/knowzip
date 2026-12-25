@@ -2499,6 +2499,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "knowzip-security-tests"
+version = "0.1.0"
+dependencies = [
+ "knowzip-archive",
+ "knowzip-extractor",
+ "knowzip-indexer",
+ "knowzip-knowledge",
+ "knowzip-retrieval",
+ "knowzip-verifier",
+ "libc",
+ "lopdf",
+ "serde_json",
+ "tempfile",
+ "zip",
+]
+
+[[package]]
 name = "knowzip-verifier"
 version = "0.1.0"
 dependencies = [

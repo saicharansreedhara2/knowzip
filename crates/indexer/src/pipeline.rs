@@ -52,11 +52,16 @@ pub struct BuildOptions {
     /// buried among several, but hurt hybrid ranking in evaluation, so off
     /// by default.
     pub paragraph_vectors: bool,
+    /// Passages one file may contribute. A file that would exceed it stays in
+    /// the ZIP but is only searchable up to this point, and is reported.
+    pub max_chunks_per_file: usize,
+    /// Passages in the whole archive (bounds index size and embedding time).
+    pub max_chunks_total: usize,
 }
 
 impl Default for BuildOptions {
     fn default() -> Self {
-        Self { compression: Compression::Deflate, chunking: ChunkConfig::default(), max_index_file_size: 64 << 20, paragraph_vectors: false }
+        Self { compression: Compression::Deflate, chunking: ChunkConfig::default(), max_index_file_size: 64 << 20, paragraph_vectors: false, max_chunks_per_file: 20_000, max_chunks_total: 500_000 }
     }
 }
 
@@ -186,8 +191,13 @@ impl<'a> Writer<'a> {
         self.hashes.insert(rel.to_string(), sha);
 
         let (mut ordinal, mut any) = (0u32, false);
-        for seg in &segments {
+        let mut truncated = false;
+        'segments: for seg in &segments {
             for c in chunk_text(&seg.text, &self.opts.chunking) {
+                if ordinal as usize >= self.opts.max_chunks_per_file || self.stats.chunks >= self.opts.max_chunks_total {
+                    truncated = true;
+                    break 'segments;
+                }
                 // Skip boilerplate repeated verbatim anywhere in the archive.
                 let norm = c.text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
                 if !self.seen.insert(sha256_hex(norm.as_bytes())) {
@@ -209,6 +219,10 @@ impl<'a> Writer<'a> {
                 self.stats.chunks += 1;
                 any = true;
             }
+        }
+        if truncated {
+            let reason = format!("only the first {ordinal} passages are searchable (index limit reached)");
+            self.stats.unsupported.push(UnsupportedFile { path: rel.to_string(), reason });
         }
         self.stats.indexed_files += usize::from(any);
         if any {

@@ -21,6 +21,7 @@ impl Extractor for Xml {
         &["xml"]
     }
     fn extract(&self, bytes: &[u8]) -> Result<Vec<Segment>, ExtractError> {
+        crate::xml_util::check_nesting(bytes, false)?;
         let xml = decode_text(bytes)?;
         let mut reader = Reader::from_str(xml);
         let mut stack: Vec<String> = Vec::new();
