@@ -30,3 +30,6 @@ cargo run -p knowzip-cli -- search out.zip "your query" [--mode hybrid|keyword|v
 ```
 Evaluation: `cargo run --release -p knowzip-eval -- --distractors 400 --sweep`.
 Format details: `docs/archive-spec.md`. Results: `docs/evaluation.md`.
+
+## License
+MIT, Copyright (c) 2026 Saicharan Sreedhara. You may use, modify and redistribute KnowZIP, including commercially, as long as the copyright notice and the license text in `LICENSE` stay with copies of the code. Third-party components (llama.cpp, ONNX Runtime, the Rust crates and the models) keep their own licenses; see `docs/model-management.md` for the models.
