@@ -1,6 +1,8 @@
 //! Model management: verified catalogue, hardware-aware recommendations,
 //! a shared on-disk store, and consent-gated resumable downloads.
 
+#![forbid(unsafe_code)]
+
 mod catalog;
 mod download;
 mod recommend;

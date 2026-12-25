@@ -6,15 +6,18 @@ license.workspace = true
 publish = false
 description = "Fuzzing and hostile-input tests for the parsers that handle untrusted data"
 
-[dependencies]
+[dev-dependencies]
 knowzip-archive = { version = "0.1.0", path = "../../crates/archive" }
 knowzip-extractor = { version = "0.1.0", path = "../../crates/extractor" }
 knowzip-indexer = { version = "0.1.0", path = "../../crates/indexer" }
 knowzip-knowledge = { version = "0.1.0", path = "../../crates/knowledge" }
 knowzip-retrieval = { version = "0.1.0", path = "../../crates/retrieval" }
 knowzip-verifier = { version = "0.1.0", path = "../../crates/verifier" }
-libc = "0.2.192"
 lopdf = "0.48.0"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde_json = "1.0.157"
 tempfile = "3.27.0"
 zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2.192"

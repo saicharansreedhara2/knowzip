@@ -83,7 +83,10 @@ fn build_search_verify_and_extract_end_to_end() {
     extract_all(&out, &dest, &ExtractOptions::default()).unwrap();
     assert_eq!(fs::read(dest.join("pic.png")).unwrap(), fs::read(src.join("pic.png")).unwrap());
     assert!(!dest.join(".knowzip").exists());
-    assert!(std::process::Command::new("unzip").arg("-tq").arg(&out).status().unwrap().success());
+    // independent check with the system unzip, where one is installed
+    if std::process::Command::new("unzip").arg("-v").output().is_ok() {
+        assert!(std::process::Command::new("unzip").arg("-tq").arg(&out).status().unwrap().success());
+    }
 }
 
 #[test]

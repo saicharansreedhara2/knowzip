@@ -229,7 +229,8 @@ fn pdf_running_headers_footers_and_page_numbers_are_removed() {
     let two = ok("t.pdf", &pdf_lines(&pages[..2]));
     assert!(two[0].text.contains("ACME CONFIDENTIAL"));
     // a line that differs per page only by a number is content, not a running header
-    let inv: Vec<Vec<&str>> = (1001..=1004).map(|n| vec!["Invoice", "Amount due", "Thanks"]).zip(1001..=1004).map(|(mut l, n)| { l[0] = Box::leak(format!("Invoice {n}").into_boxed_str()); l }).collect();
+    let labels: Vec<String> = (1001..=1004).map(|n| format!("Invoice {n}")).collect();
+    let inv: Vec<Vec<&str>> = labels.iter().map(|l| vec![l.as_str(), "Amount due", "Thanks"]).collect();
     let invoices = ok("inv.pdf", &pdf_lines(&inv));
     assert!(invoices.iter().enumerate().all(|(i, s)| s.text.contains(&format!("Invoice {}", 1001 + i))), "{invoices:?}");
     // a line that is repeated on only some pages is content

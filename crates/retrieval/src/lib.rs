@@ -1,6 +1,8 @@
 //! Retrieval over a KnowZIP catalog. Currently lexical (FTS5/BM25); vector
 //! search, structured retrieval, and fusion are added in later slices.
 
+#![forbid(unsafe_code)]
+
 mod router;
 mod structured;
 pub use router::{route, Plan, QueryKind};
@@ -145,14 +147,14 @@ fn describe(i: &EmbeddingInfo) -> String {
 
 impl<'e> VectorSearcher<'e> {
     pub fn open(archive: &Path, limits: &Limits, embedder: &'e dyn Embedder) -> Result<Self, VectorSearchError> {
-        let manifest = Manifest::from_slice(&read_entry(archive, MANIFEST_PATH, limits)?)
+        let manifest = Manifest::from_slice(&read_entry(archive, MANIFEST_PATH, &limits.with_max_entry_size(knowzip_knowledge::MAX_MANIFEST_BYTES))?)
             .map_err(|e| VectorSearchError::Manifest(e.to_string()))?;
         let want = manifest.embedding.ok_or(VectorSearchError::NoEmbeddings)?;
         let have = embedder.info();
         if !want.is_compatible_with(&have) {
             return Err(VectorSearchError::ModelMismatch { archive: describe(&want), active: describe(&have) });
         }
-        let store = VectorStore::from_bytes(&read_entry(archive, VECTORS_PATH, limits)?)?;
+        let store = VectorStore::from_bytes(&read_entry(archive, VECTORS_PATH, &limits.with_max_entry_size(knowzip_knowledge::MAX_VECTOR_BYTES))?)?;
         if store.dims() != want.dimensions as usize {
             return Err(VectorSearchError::Vector(VectorError::Dimensions {
                 expected: want.dimensions as usize,

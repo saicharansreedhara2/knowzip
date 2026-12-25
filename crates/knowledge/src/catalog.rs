@@ -1,6 +1,8 @@
 use std::path::Path;
 
-use rusqlite::{params, Connection, OpenFlags};
+use std::collections::BTreeMap;
+
+use rusqlite::{config::DbConfig, params, Connection, OpenFlags};
 use tempfile::NamedTempFile;
 
 use crate::{Chunk, Location, INDEX_VERSION};
@@ -82,24 +84,53 @@ impl Catalog {
         Ok(Self { conn, _tmp: None })
     }
 
-    /// Open an existing catalog read-only and check its index version.
+    /// Open an existing catalog read-only. The file is treated as hostile: its
+    /// structure must be exactly the schema KnowZIP writes, and the connection
+    /// runs in SQLite's defensive modes.
     pub fn open(path: &Path) -> Result<Self, CatalogError> {
         let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        Self::harden(&conn)?;
         Self::check_version(&conn)?;
         Ok(Self { conn, _tmp: None })
     }
+
+    /// Largest catalog accepted from an archive.
+    pub const MAX_CATALOG_BYTES: u64 = 2 << 30;
 
     /// Extract the catalog from a KnowZIP archive into a temp file and open it.
     pub fn open_from_archive(
         archive: &Path,
         limits: &knowzip_archive::Limits,
     ) -> Result<Self, CatalogError> {
-        let bytes = knowzip_archive::read_entry(archive, crate::CATALOG_PATH, limits)?;
+        let _ = limits;
         let tmp = NamedTempFile::new()?;
-        std::fs::write(tmp.path(), bytes)?;
+        knowzip_archive::extract_entry_to(archive, crate::CATALOG_PATH, tmp.path(), Self::MAX_CATALOG_BYTES)?;
         let conn = Connection::open_with_flags(tmp.path(), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        Self::harden(&conn)?;
         Self::check_version(&conn)?;
         Ok(Self { conn, _tmp: Some(tmp) })
+    }
+
+    /// Make the connection safe for a file an attacker may have crafted, then
+    /// require the schema to be exactly ours. This runs before any query, so a
+    /// hostile view, trigger or generated column is never executed (a view
+    /// named `chunks` with an infinite recursive query would otherwise hang
+    /// the first search).
+    fn harden(conn: &Connection) -> Result<(), CatalogError> {
+        conn.execute_batch("PRAGMA trusted_schema = OFF; PRAGMA query_only = ON; PRAGMA cell_size_check = ON;")?;
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
+        let found = schema_objects(conn).map_err(|e| CatalogError::Malformed(format!("unreadable schema: {e}")))?;
+        let reference = Connection::open_in_memory()?;
+        reference.execute_batch(SCHEMA)?;
+        let want = schema_objects(&reference)?;
+        if found != want {
+            let extra: Vec<&str> = found.keys().filter(|k| !want.contains_key(*k)).map(|k| k.1.as_str()).collect();
+            let missing: Vec<&str> = want.keys().filter(|k| !found.contains_key(*k)).map(|k| k.1.as_str()).collect();
+            let changed: Vec<&str> = want.iter().filter(|(k, v)| found.get(*k).is_some_and(|f| f != *v)).map(|(k, _)| k.1.as_str()).collect();
+            return Err(CatalogError::Malformed(format!("catalog schema is not the KnowZIP schema (unexpected: {extra:?}, missing: {missing:?}, altered: {changed:?})")));
+        }
+        Ok(())
     }
 
     fn check_version(conn: &Connection) -> Result<(), CatalogError> {
@@ -275,6 +306,20 @@ fn summary_row(r: &rusqlite::Row<'_>) -> Result<FileSummary, CatalogError> {
         outline: serde_json::from_str(&outline).map_err(|e| CatalogError::Malformed(e.to_string()))?,
         words: r.get::<_, i64>(4)? as usize,
     })
+}
+
+/// (type, name) -> definition, for every schema object. FTS5's shadow tables
+/// are compared by name only: their definitions belong to the SQLite version.
+fn schema_objects(conn: &Connection) -> rusqlite::Result<BTreeMap<(String, String), Option<String>>> {
+    let mut st = conn.prepare("SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite\\_%' ESCAPE '\\'")?;
+    let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?)))?;
+    let mut out = BTreeMap::new();
+    for row in rows {
+        let (ty, name, sql) = row?;
+        let shadow = name.starts_with("chunks_fts_");
+        out.insert((ty, name), if shadow { None } else { sql.map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ")) });
+    }
+    Ok(out)
 }
 
 pub fn row_to_chunk(r: &rusqlite::Row<'_>) -> Result<Chunk, CatalogError> {

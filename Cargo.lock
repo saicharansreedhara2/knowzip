@@ -2510,6 +2510,7 @@ dependencies = [
  "knowzip-verifier",
  "libc",
  "lopdf",
+ "rusqlite",
  "serde_json",
  "tempfile",
  "zip",

@@ -156,7 +156,7 @@ impl Core {
                     knowledge.semantic = SemanticDto { in_archive: true, model: Some(format!("{} ({}d)", e.model, e.dimensions)), available: false, note: None };
                     match self.ensure_embedder() {
                         Ok(emb) if e.is_compatible_with(&emb.info()) => {
-                            let bytes = read_entry(path, VECTORS_PATH, &limits).map_err(err)?;
+                            let bytes = read_entry(path, VECTORS_PATH, &limits.with_max_entry_size(knowzip_knowledge::MAX_VECTOR_BYTES)).map_err(err)?;
                             vectors = Some(Arc::new(VectorStore::from_bytes(&bytes).map_err(err)?));
                             knowledge.semantic.available = true;
                         }
@@ -594,7 +594,7 @@ impl Core {
     /// The manifest of the open archive, for diagnostics.
     pub fn manifest(&self) -> CoreResult<Manifest> {
         let s = self.session()?;
-        let bytes = read_entry(&s.path, MANIFEST_PATH, &Limits::default()).map_err(err)?;
+        let bytes = read_entry(&s.path, MANIFEST_PATH, &Limits::default().with_max_entry_size(knowzip_knowledge::MAX_MANIFEST_BYTES)).map_err(err)?;
         Manifest::from_slice(&bytes).map_err(err)
     }
 }

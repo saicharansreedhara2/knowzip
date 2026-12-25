@@ -1,10 +1,12 @@
 //! Validates the knowledge layer of a ZIP: manifest, integrity hashes, and
 //! (in full mode) that original files still match what was indexed.
 
+#![forbid(unsafe_code)]
+
 use std::path::Path;
 
 use knowzip_archive::{entry_digests, inspect, is_knowzip_path, Limits};
-use knowzip_knowledge::{Integrity, Manifest, ManifestError, INTEGRITY_PATH, MANIFEST_PATH};
+use knowzip_knowledge::{Integrity, Manifest, ManifestError, INTEGRITY_PATH, MANIFEST_PATH, MAX_MANIFEST_BYTES};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Depth {
@@ -38,7 +40,7 @@ pub fn verify(path: &Path, depth: Depth, limits: &Limits) -> Result<Status, Veri
     let meta = entry_digests(path, limits, is_knowzip_path)?;
     let mut problems = Vec::new();
 
-    let manifest_bytes = match knowzip_archive::read_entry(path, MANIFEST_PATH, limits) {
+    let manifest_bytes = match knowzip_archive::read_entry(path, MANIFEST_PATH, &limits.with_max_entry_size(MAX_MANIFEST_BYTES)) {
         Ok(b) => b,
         Err(knowzip_archive::Error::NotFound(_)) => {
             return Ok(Status::Invalid(vec!["manifest.json is missing".into()]))
@@ -51,7 +53,7 @@ pub fn verify(path: &Path, depth: Depth, limits: &Limits) -> Result<Status, Veri
         Err(e) => return Ok(Status::Invalid(vec![e.to_string()])),
     };
 
-    match knowzip_archive::read_entry(path, INTEGRITY_PATH, limits) {
+    match knowzip_archive::read_entry(path, INTEGRITY_PATH, &limits.with_max_entry_size(MAX_MANIFEST_BYTES)) {
         Err(knowzip_archive::Error::NotFound(_)) => problems.push("integrity.json is missing".into()),
         Err(e) => return Err(e.into()),
         Ok(b) => match Integrity::from_slice(&b) {

@@ -5,3 +5,4 @@ apps/desktop/src-tauri/gen/
 python/dist/
 python/**/__pycache__/
 *.egg-info/
+THIRD_PARTY_LICENSES.html

@@ -1,6 +1,8 @@
 //! Builds the KnowZIP knowledge layer: discovery, extraction, chunking,
 //! cataloging, packaging, and verification.
 
+#![forbid(unsafe_code)]
+
 mod chunker;
 mod enrich;
 mod pipeline;

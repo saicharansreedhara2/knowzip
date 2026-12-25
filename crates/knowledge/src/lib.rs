@@ -1,6 +1,8 @@
 //! KnowZIP knowledge-layer data model: manifest, chunks, provenance, and the
 //! SQLite catalog stored in `.knowzip/catalog.sqlite`.
 
+#![forbid(unsafe_code)]
+
 mod catalog;
 mod chunk;
 mod embed;
@@ -15,7 +17,7 @@ pub use generate::{GenerateError, GenerateRequest, Generator};
 pub use vectors::{VectorError, VectorStore, VECTORS_PATH};
 pub use manifest::{
     EmbeddingInfo, Integrity, Manifest, ManifestError, UnsupportedFile, FORMAT_VERSION,
-    INDEX_VERSION, INTEGRITY_PATH, MANIFEST_PATH, CATALOG_PATH,
+    INDEX_VERSION, INTEGRITY_PATH, MANIFEST_PATH, CATALOG_PATH, MAX_MANIFEST_BYTES, MAX_VECTOR_BYTES,
 };
 
 /// Lowercase hex SHA-256 of `data`.

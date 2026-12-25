@@ -26,6 +26,12 @@ impl Default for Limits {
 }
 
 impl Limits {
+    /// A copy with a lower per-entry size limit, for reading small metadata
+    /// files (manifest, integrity data) into memory.
+    pub fn with_max_entry_size(&self, bytes: u64) -> Limits {
+        Limits { max_entry_size: bytes.min(self.max_entry_size), ..self.clone() }
+    }
+
     pub(crate) fn check_entry(&self, name: &str, size: u64, compressed: u64) -> crate::Result<()> {
         use crate::Error::LimitExceeded;
         if size > self.max_entry_size {

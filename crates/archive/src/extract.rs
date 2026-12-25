@@ -198,3 +198,26 @@ pub fn read_entry_prefix(archive: &Path, name: &str, max_bytes: usize) -> Result
     }
     Err(Error::NotFound(wanted))
 }
+
+/// Stream one entry to `dest`, refusing anything larger than `max_bytes`
+/// (declared or actual). Unlike `read_entry` this never holds the entry in
+/// memory, so a multi-gigabyte catalog cannot exhaust RAM.
+pub fn extract_entry_to(archive: &Path, name: &str, dest: &Path, max_bytes: u64) -> Result<u64> {
+    let wanted = normalize_entry_name(name)?;
+    let mut zip = ZipArchive::new(BufReader::new(File::open(archive)?))?;
+    for i in 0..zip.len() {
+        let mut f = zip.by_index(i)?;
+        if normalize_entry_name(&f.name()?)? == wanted {
+            if f.is_dir() {
+                return Err(Error::NotFound(wanted));
+            }
+            if f.size() > max_bytes {
+                return Err(Error::LimitExceeded(format!("{wanted:?} is {} bytes (limit {max_bytes})", f.size())));
+            }
+            let mut out = File::create(dest)?;
+            let limit = f.size().min(max_bytes);
+            return copy_limited(&mut f, &mut out, limit);
+        }
+    }
+    Err(Error::NotFound(wanted))
+}

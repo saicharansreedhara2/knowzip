@@ -11,6 +11,12 @@ pub const MANIFEST_PATH: &str = ".knowzip/manifest.json";
 pub const INTEGRITY_PATH: &str = ".knowzip/integrity.json";
 pub const CATALOG_PATH: &str = ".knowzip/catalog.sqlite";
 
+/// Size caps for metadata read into memory. A manifest lists every file, so
+/// it can be large, but not gigabytes; vectors are 4 bytes per dimension per
+/// passage.
+pub const MAX_MANIFEST_BYTES: u64 = 64 << 20;
+pub const MAX_VECTOR_BYTES: u64 = 1 << 30;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmbeddingInfo {
     pub model: String,

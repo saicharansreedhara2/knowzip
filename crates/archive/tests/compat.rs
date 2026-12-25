@@ -32,8 +32,17 @@ fn raw_zip(path: &Path, entries: &[(&str, &[u8])]) {
     z.finish().unwrap();
 }
 
+/// The system `unzip` is the independent reference implementation; skip where it is not installed.
+fn unzip_available() -> bool {
+    Command::new("unzip").arg("-v").output().is_ok()
+}
+
 #[test]
 fn system_unzip_accepts_and_extracts_originals() {
+    if !unzip_available() {
+        eprintln!("SKIPPED: no `unzip` command on this system");
+        return;
+    }
     for c in [Compression::Store, Compression::Deflate] {
         let d = tempdir().unwrap();
         let zip = build(d.path(), c, true);

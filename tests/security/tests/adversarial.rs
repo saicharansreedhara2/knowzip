@@ -11,11 +11,18 @@ use common::*;
 use knowzip_extractor::{Outcome, Registry};
 
 /// Peak resident memory of this process in MB (a high-water mark).
+#[cfg(unix)]
 fn peak_rss_mb() -> f64 {
     let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
     unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut ru) };
     let raw = ru.ru_maxrss as f64;
     if cfg!(target_os = "macos") { raw / 1e6 } else { raw / 1e3 }
+}
+
+/// Memory is not measured off Unix; the memory assertions then hold trivially.
+#[cfg(not(unix))]
+fn peak_rss_mb() -> f64 {
+    0.0
 }
 
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());

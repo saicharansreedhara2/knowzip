@@ -13,7 +13,7 @@ fn is_page_number(line: &str) -> bool {
     let l: String = line.to_lowercase().chars().filter(|c| !matches!(c, '-' | '–' | '—' | '.' | '[' | ']' | '(' | ')')).collect();
     let l = l.trim();
     let l = l.strip_prefix("page").unwrap_or(l).trim();
-    let mut parts = l.splitn(2, |c: char| c == '/' || c == 'o').map(str::trim);
+    let mut parts = l.splitn(2, ['/', 'o']).map(str::trim);
     let first = parts.next().unwrap_or("");
     let rest = parts.next().map(|r| r.trim_start_matches('f').trim());
     !first.is_empty() && first.len() <= 4 && first.chars().all(|c| c.is_ascii_digit()) && rest.is_none_or(|r| r.is_empty() || (r.len() <= 4 && r.chars().all(|c| c.is_ascii_digit())))

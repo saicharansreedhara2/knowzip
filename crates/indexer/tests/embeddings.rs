@@ -63,7 +63,10 @@ fn embeddings_are_stored_declared_and_verified() {
     assert_eq!(m.embedding.as_ref().unwrap().model, "mock-a");
     assert!(m.features.contains(&"vectors-exact".to_string()));
     // other ZIP tools are unaffected
-    assert!(std::process::Command::new("unzip").arg("-tq").arg(&out).status().unwrap().success());
+    // independent check with the system unzip, where one is installed
+    if std::process::Command::new("unzip").arg("-v").output().is_ok() {
+        assert!(std::process::Command::new("unzip").arg("-tq").arg(&out).status().unwrap().success());
+    }
 }
 
 #[test]

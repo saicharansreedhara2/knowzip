@@ -1,6 +1,8 @@
 //! Format-specific content extraction. Each extractor turns raw file bytes
 //! into located text segments; chunking happens later in the indexer.
 
+#![forbid(unsafe_code)]
+
 mod csv_ex;
 mod docx;
 mod html_ex;

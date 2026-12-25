@@ -1,6 +1,8 @@
 //! Model runtimes behind backend-agnostic traits. Currently: ONNX Runtime
 //! embeddings (multilingual-e5). Generation backends arrive in Phase 3.
 
+#![forbid(unsafe_code)]
+
 mod e5;
 mod http_gen;
 #[cfg(feature = "llama")]

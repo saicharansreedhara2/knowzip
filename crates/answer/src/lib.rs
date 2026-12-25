@@ -2,6 +2,8 @@
 //! assembly, grounded generation, citation validation, and an evidence
 //! assessment that can say "insufficient evidence".
 
+#![forbid(unsafe_code)]
+
 mod citations;
 mod context;
 mod evidence;

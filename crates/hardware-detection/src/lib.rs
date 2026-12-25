@@ -2,6 +2,8 @@
 //! available accelerator backends, and free disk space. Detection is
 //! read-only and local; nothing is sent anywhere.
 
+#![forbid(unsafe_code)]
+
 use std::{path::Path, process::Command};
 
 use serde::{Deserialize, Serialize};
