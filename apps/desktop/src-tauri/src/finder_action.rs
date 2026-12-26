@@ -224,6 +224,28 @@ pub fn install(services: &Path) -> io::Result<PathBuf> {
     Ok(dir)
 }
 
+/// The key macOS uses for this item in its per-service on/off list (the `pbs` preferences).
+/// A service without a bundle identifier is recorded with `(null)`.
+pub const STATUS_KEY: &str = "(null) - Create KnowZIP - runWorkflowAsService";
+
+/// Switch the item on for Finder's right-click menu. New Quick Actions are otherwise listed but
+/// switched off until the person finds System Settings, Privacy and Security, Extensions, Finder.
+/// This writes exactly the entry macOS writes when that box is ticked, for this one item only.
+/// Best effort: if it fails, the item is still installed and can be ticked by hand.
+pub fn enable_in_finder_menu() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("/usr/bin/defaults")
+            .args(["write", "pbs", "NSServicesStatus", "-dict-add", &format!("\"{STATUS_KEY}\""), "{ presentation_modes = { ContextMenu = 1; FinderPreview = 1; ServicesMenu = 1; TouchBar = 0; }; }"])
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
 /// Ask macOS to re-read the Services folders. Without this, a newly added (or removed) Quick
 /// Action can stay out of Finder's menu until the next login. Best effort; failure is harmless.
 pub fn refresh_system_services() {
@@ -265,6 +287,19 @@ mod tests {
         assert!(!is_installed(&svc));
         assert!(svc.join("Other.workflow").exists(), "other services are never touched");
         remove(&svc).unwrap(); // removing twice is fine
+    }
+
+    /// Manual check (changes your real macOS preference for this one item):
+    /// `cargo test -p knowzip-desktop --lib enable_in_finder -- --ignored`
+    #[test]
+    #[ignore]
+    fn enable_in_finder_menu_writes_the_status_entry() {
+        assert!(enable_in_finder_menu());
+    }
+
+    #[test]
+    fn the_status_key_names_the_item_the_way_macos_does() {
+        assert_eq!(STATUS_KEY, format!("(null) - {MENU_TITLE} - runWorkflowAsService"));
     }
 
     /// Manual check: `KZ_INSTALL_TO=/some/dir cargo test -p knowzip-desktop --lib install_to_env -- --ignored`
