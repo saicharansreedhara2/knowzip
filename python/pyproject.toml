@@ -1,22 +1,29 @@
 [build-system]
-requires = ["hatchling>=1.25"]
-build-backend = "hatchling.build"
+requires = ["maturin>=1.7,<2"]
+build-backend = "maturin"
 
 [project]
 name = "knowzip"
-version = "0.0.1"
-description = "Ask questions about the files in a ZIP, privately on your own computer (placeholder release; the application is not on PyPI yet)."
+dynamic = ["version"]
+description = "Ask questions about the files in a ZIP, privately on your own computer. Installs the knowzip command."
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.8"
 license = { text = "MIT" }
+keywords = ["zip", "rag", "search", "local-ai", "documents", "privacy"]
 classifiers = [
-  "Development Status :: 1 - Planning",
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
   "License :: OSI Approved :: MIT License",
-  "Programming Language :: Python :: 3",
+  "Programming Language :: Rust",
+  "Topic :: Text Processing :: Indexing",
+  "Topic :: System :: Archiving :: Compression",
 ]
 
 [project.urls]
 Repository = "https://github.com/saicharansreedhara2/knowzip"
 
-[tool.hatch.build.targets.wheel]
-packages = ["src/knowzip"]
+# The wheel contains the compiled `knowzip` command (like ruff and uv do); there is no Python API.
+[tool.maturin]
+bindings = "bin"
+manifest-path = "../apps/cli/Cargo.toml"
+strip = true

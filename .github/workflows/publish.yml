@@ -1,32 +1,65 @@
 name: publish
 
-# Publishes the Python package to PyPI with Trusted Publishing (no API token).
-# Trigger: publish a GitHub release, or run the workflow by hand.
+# Builds the `knowzip` command as pip-installable wheels and publishes them to
+# PyPI with Trusted Publishing (no API token). Trigger: publish a GitHub
+# release, or run the workflow by hand (a manual run only builds, it does not publish).
+#
+# Status: the macOS Apple silicon wheel was built and installed with pip3 by hand.
+# The other platforms below have not been run yet; check the first run's output.
 on:
   release:
     types: [published]
   workflow_dispatch:
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
+  wheels:
+    name: wheel (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Apple silicon: answer models run in-process on the GPU (Metal).
+          - { name: macOS arm64, os: macos-14, target: aarch64-apple-darwin, features: "metal", container: "off" }
+          # The other platforms start without the in-process answer model (use Ollama, or read passages).
+          - { name: macOS Intel, os: macos-14, target: x86_64-apple-darwin, features: "", container: "off" }
+          - { name: Linux x86_64, os: ubuntu-latest, target: x86_64-unknown-linux-gnu, features: "", container: "2_28" }
+          - { name: Linux arm64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, features: "", container: "2_28" }
+          - { name: Windows x64, os: windows-latest, target: x86_64-pc-windows-msvc, features: "", container: "off" }
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: cmake (for the Metal build)
+        if: matrix.features == 'metal'
+        run: brew install cmake
+      - uses: PyO3/maturin-action@v1
         with:
-          python-version: "3.12"
-      - run: python -m pip install build
-      - run: python -m build
-        working-directory: python
+          working-directory: python
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.container == '2_28' && '2_28' || 'off' }}
+          args: --release --out dist ${{ matrix.features != '' && format('--features {0}', matrix.features) || '' }}
       - uses: actions/upload-artifact@v4
         with:
-          name: dist
+          name: wheels-${{ matrix.target }}
+          path: python/dist/
+
+  sdist:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: PyO3/maturin-action@v1
+        with:
+          working-directory: python
+          command: sdist
+          args: --out dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels-sdist
           path: python/dist/
 
   pypi:
-    needs: build
+    needs: [wheels, sdist]
+    # Only a published release uploads to PyPI.
+    if: github.event_name == 'release'
     runs-on: ubuntu-latest
     # Must match the "Environment name" registered on PyPI.
     environment: pypi
@@ -35,6 +68,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: dist
+          pattern: wheels-*
+          merge-multiple: true
           path: dist/
       - uses: pypa/gh-action-pypi-publish@release/v1

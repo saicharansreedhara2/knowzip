@@ -1,42 +1,226 @@
 # KnowZIP
 
-Standard ZIP archives with an embedded RAG knowledge layer (`.knowzip/`), explored through local AI models.
+**Ask questions about the files inside a ZIP, and get answers with sources you can check. Everything runs on your own computer.**
 
-Spec: `docs/spec.txt` (original RTF in `docs/KnowZip-spec.rtf`).
+KnowZIP turns an ordinary ZIP file into something you can talk to. Put your documents in a ZIP (reports, contracts, notes, spreadsheets, slides, PDFs, code), let KnowZIP read them once, and then ask things like *"How many days of parental leave do staff get?"* or *"Which contract mentions a 90 day notice period?"*. Each answer shows which file and which page, slide, sheet or section it came from, and tells you how much to trust it.
 
-## Status
-- Phase 1 (ZIP foundation): done. `knowzip-archive`: build, inspect, safe extract, 10 compatibility/security tests.
-- Phase 2 (knowledge layer), slice A: done. Manifest + integrity, extractors (text/code, Markdown, CSV/TSV, JSON), chunker, SQLite catalog with FTS5, verifier, BM25 search, CLI.
-- Phase 2, slice B (part 1): done. PDF (page-aware), DOCX, PPTX, XLSX/XLS/ODS, HTML, XML extractors; indexing an existing plain ZIP (`knowzip index`); large files stream instead of loading into memory.
-- Phase 2, slice B (part 2): done. Embeddings via ONNX Runtime (multilingual-e5-small int8), exact vector store, model-identity checks, hybrid BM25 + vector retrieval with RRF, `--embed` and `search --mode`.
-- Evaluation harness: done. 106 questions over 11 documents in 10 formats, optional distractors, fusion weight sweep. See `docs/evaluation.md` (key finding: hybrid beats vector only once the corpus is crowded; cross-lingual is weak).
-- Phase 4 (model manager): hardware detection, verified model catalogue, memory-aware recommendations, consent-gated resumable checksum-verified downloads, offline bundles, GGUF import. See `docs/model-management.md`.
-- Native llama.cpp backend (Metal on macOS) behind the `llama`/`metal` features.
-- Desktop app (Tauri 2, vanilla UI): open/create/index ZIPs, browse and search, cited answers with evidence ratings, model manager, settings. See `docs/desktop.md`.
-- Summaries, entities, relations (catalog index version 2), entity retrieval, archive-wide conflict detection, RTF extractor, PDF header/footer removal. Findings in `docs/evaluation.md`.
-- Next:, RTF/other extractors, then Phase 3 (query router, LLM generation, citation validation, evidence confidence).
+Your files are never uploaded anywhere. There is no account and no tracking.
 
-## Embedding model (not in the repo)
-Models are cached globally, never inside archives. Dev setup used `~/.cache/knowzip/models/multilingual-e5-small-int8/` (model.onnx, tokenizer.json, config.json from Xenova/multilingual-e5-small, a quantized export of the MIT-licensed intfloat/multilingual-e5-small; SHA-256 of model.onnx `f80102d3...c193`). Override with `--model-dir` or `KNOWZIP_MODEL_DIR`. Tests that need the model skip themselves when it is absent.
+> **Status:** working and tested on macOS (Apple silicon). Windows and Linux builds compile in automation but have not been run by hand yet. The app is not signed, so on another Mac you have to approve it the first time. See [What works and what does not](#what-works-and-what-does-not-yet).
 
-## Try it
+---
+
+## Why it exists
+
+Most "chat with your documents" tools want you to upload everything to a cloud service, or they give you an answer with no way to tell whether it is true. KnowZIP is built on three ideas:
+
+1. **A ZIP stays a ZIP.** The result is a normal ZIP file. Any other program (Finder, Explorer, `unzip`, 7-Zip) opens it and gets your original files, untouched. KnowZIP only adds a hidden folder called `.knowzip/` with a search index. Send the ZIP to someone and they can use it with or without KnowZIP.
+2. **Private by default.** Reading, searching and answering all happen on your machine with small open models. The only network use is downloading a model, and only after you have seen its size and confirmed.
+3. **Answers must be checkable.** Every claim in an answer is tied to a passage in your files. KnowZIP verifies those citations itself and rates the answer from *Strong* to *Insufficient*. If your files do not contain the answer, it says so instead of guessing.
+
+---
+
+## What you can do with it
+
+- **Open any ZIP** and browse, preview and search its files.
+- **Search two ways at once:** by the exact words (keyword search) and by meaning (it finds a paragraph about "annual leave" when you ask about "vacation days", and works across languages).
+- **Ask questions in plain language** and get a written answer with numbered sources. Click a source to see the exact passage.
+- **See how trustworthy each answer is:** *Strong*, *Moderate*, *Weak* or *Insufficient* evidence, with the reasons (were all citations verified? is there conflicting information in the files? does the answer even relate to the question?).
+- **Create a new KnowZIP** from any mix of files and folders. You see the exact layout, the expected size, time and disk space before anything is written.
+- **Add search to a ZIP you already have.** By default a new file is written and your original is left alone. If you want, you can opt in to updating the ZIP itself (safe against power cuts and failures, see below).
+- **Extract files** from a ZIP into a new folder, all of it or just what you pick.
+- **Work from anywhere:** drag a ZIP, files or folders onto the window or the Dock icon, use *Open With*, a Finder right-click item (macOS), or a `knowzip` command in Terminal.
+
+---
+
+## How it works (in plain words)
+
 ```
-cargo run -p knowzip-cli -- estimate <folder-or-files...> [--embed]   # size, time and disk space, nothing written
-cargo run -p knowzip-cli -- build <folder-or-files...> -o out.zip     # any mix of files and folders
-cargo run -p knowzip-cli -- index existing.zip indexed.zip   # add a layer to a plain ZIP (new file, entries copied as stored)
-cargo run -p knowzip-cli -- index existing.zip --in-place    # opt-in: update the ZIP itself (journaled, verified, rolled back on failure)
-cargo run -p knowzip-cli -- recover existing.zip             # finish or undo an interrupted in-place update
-cargo run -p knowzip-cli -- info out.zip
-cargo run -p knowzip-cli -- verify out.zip --full
-cargo run -p knowzip-cli -- build <folder> out.zip --embed   # adds semantic search
-cargo run -p knowzip-cli -- search out.zip "your query" [--mode hybrid|keyword|vector]
+your files  -->  read each one  -->  cut into short passages  -->  build a search index
+                                                                          |
+   answer with sources  <--  check every citation  <--  local AI model  <--  find the best passages
 ```
-The command on your PATH: in the desktop app, Settings > Command line > Install (a link to the app, no administrator password), or `cargo install --path apps/cli --features metal`.
-Evaluation: `cargo run --release -p knowzip-eval -- --distractors 400 --sweep`.
-Format details: `docs/archive-spec.md`. Performance measurements: `docs/performance.md`. Results: `docs/evaluation.md`.
 
-## Security
-KnowZIP treats every ZIP and every file in it as hostile. What is protected, how it was tested (fuzzing, decompression bombs, crafted catalogs), the vulnerabilities that testing found and fixed, and what is still not protected are in `docs/security.md`.
+1. **Reading.** KnowZIP extracts the text from each file (more formats below) and notes where each piece came from (page, slide, sheet, section).
+2. **Indexing.** The text is split into short overlapping passages and stored in a small database inside the ZIP, together with automatic summaries and the names, dates, numbers and relationships it can find. Optionally it also stores a numeric "meaning fingerprint" of each passage so that search by meaning works.
+3. **Asking.** Your question is matched against the passages using keyword and meaning search together. The best passages are handed to a small language model running on your computer, with strict instructions to use only that text.
+4. **Checking.** Afterwards KnowZIP checks every sentence of the answer against the cited passages (including that numbers and names really appear there) and rates the result. Unverifiable citations are flagged, not hidden.
+
+If no language model is available, you still get the matching passages with their sources.
+
+---
+
+## Supported files
+
+| Kind | Formats |
+|---|---|
+| Text and code | `.txt`, Markdown, source code, CSV/TSV, JSON, XML, HTML, RTF |
+| Office | Word (`.docx`), PowerPoint (`.pptx`), Excel/OpenDocument spreadsheets (`.xlsx`, `.xls`, `.ods`) |
+| Documents | PDF (page-aware, repeated headers and page numbers removed) |
+
+Everything else is still stored in the ZIP, untouched, and listed as "not searchable". **Not supported yet:** text inside images (OCR), scanned PDFs without a text layer, and structure-aware reading of source code.
+
+---
+
+## Download and install
+
+### With pip (the command line)
+
+```bash
+pip3 install knowzip
+knowzip --help
+```
+
+This installs the `knowzip` command (a compiled program inside the package). It does not include the desktop app. **Availability:** the package has been built and tested locally on Apple silicon Macs; it is published to PyPI when a release is made (the automated multi-platform build is set up but has not been run yet), so until then `pip3 install knowzip` installs only a name-reserving placeholder. On Linux and Windows the pip build does not yet run answer models itself; it uses Ollama if present or shows passages.
+
+### Easiest for the desktop app: build it yourself (macOS)
+
+You need [Rust](https://rustup.rs) and the Tauri command-line tool.
+
+```bash
+git clone https://github.com/saicharansreedhara2/knowzip
+cd knowzip
+cargo install tauri-cli --version "^2" --locked
+cd apps/desktop/src-tauri
+cargo tauri build --features metal --bundles app
+```
+
+The app appears at `target/release/bundle/macos/KnowZIP.app`. The `metal` option lets answer models use the Apple GPU (it needs `cmake`; install it with `brew install cmake`). Drag the app to Applications.
+
+Because the app is not yet signed with an Apple Developer ID, macOS will say it cannot verify it the first time you open a copy that came from another computer. Right-click the app and choose **Open**, or allow it in System Settings, Privacy and Security. An app you build yourself on your own Mac opens normally.
+
+### The command line
+
+Inside the desktop app: **Settings, Command line, Install the command**. This adds a `knowzip` link to Terminal (no administrator password needed). Or, from the source folder:
+
+```bash
+cargo install --path apps/cli --features metal
+```
+
+### First launch
+
+A short setup walks you through the privacy basics, the optional search-by-meaning model, an optional answer model, and the Finder and Terminal shortcuts. Every download shows its size and license first, and every step can be skipped.
+
+---
+
+## Using the desktop app
+
+1. **Open a ZIP** (button, drag and drop, or *Open With*). If it has no index yet, choose **Build search index**.
+2. In the build panel you see an estimate (size, time, disk space) and choose:
+   - whether to include **search by meaning** (slower to build, finds more),
+   - **Save as a new ZIP** (recommended, your original stays exactly as it is), or **Update this ZIP itself** (see below).
+3. **Search** inside the documents, **preview** files with their summaries, or go to **Ask** and type a question.
+4. Read the answer, check the **numbered sources**, and look at the evidence rating.
+
+To make a ZIP from scratch: **Create a KnowZIP from files or folders**, add what you want (or drop it on the window), check the layout preview, and save.
+
+### Updating a ZIP in place (optional)
+Saves disk space and time, but it changes your file, so it is off by default and asks for confirmation. Your files inside are not rewritten. Before anything changes, KnowZIP saves a recovery journal; the result is fully verified; and if anything goes wrong, or the computer loses power, the original is restored exactly (the app offers *Recover* the next time you open it, or run `knowzip recover file.zip`).
+
+---
+
+## Using the command line
+
+```bash
+knowzip estimate  my-folder/                       # size, time and disk space, writes nothing
+knowzip build     my-folder/ notes.txt -o kb.zip --embed   # any mix of files and folders
+knowzip index     existing.zip indexed.zip         # add search to a ZIP (new file)
+knowzip index     existing.zip --in-place          # opt in: update the ZIP itself
+knowzip recover   existing.zip                     # finish or undo an interrupted in-place update
+knowzip info      kb.zip                           # contents and index status
+knowzip verify    kb.zip --full                    # re-check everything
+knowzip search    kb.zip "notice period" --mode hybrid
+knowzip ask       kb.zip "How many days of leave do staff get?"
+knowzip models list                                # models, sizes, licenses, fit for this computer
+knowzip hardware                                   # what this computer and this build can use
+```
+
+`--embed` adds search by meaning. Run `knowzip --help` for everything.
+
+---
+
+## Models
+
+KnowZIP uses two kinds of small open models. They are **downloaded once, stored outside your ZIPs**, and shared by all your archives.
+
+| Model | What it does | Notes |
+|---|---|---|
+| **multilingual-e5-small** (search by meaning) | Turns passages into numbers so meaning can be searched, in 100 languages | Two builds: **fp16** (recommended: about twice as fast, less memory, 252 MB download) and **int8** (smaller download, 135 MB). Archives remember which one made them, and the matching one is used automatically. |
+| **Answer model** (optional) | Writes the answer from the passages | Qwen3 0.6B, 1.7B, 4B, Qwen3.5 4B, SmolLM3 3B, chosen to fit your computer's memory. You can also import your own GGUF model or use a local Ollama server. |
+
+Every catalogue entry is pinned to an exact revision and checked against its published SHA-256 before use. Downloads can be paused and resumed, and you can move models to another computer with an offline bundle. Details in [`docs/model-management.md`](docs/model-management.md).
+
+---
+
+## Privacy and security
+
+- **Nothing leaves your computer.** No telemetry, no accounts. Model servers are only accepted on your own machine. The page that shows your documents cannot load anything from the internet.
+- **ZIP files are treated as hostile.** KnowZIP defends against path tricks (ZIP Slip), decompression bombs, crafted Office files and PDFs, XML attacks, booby-trapped search indexes, and documents that try to give the AI instructions. This was tested with fuzzing (tens of thousands of corrupted inputs) and attack files, and the problems that testing found were fixed. All the code is memory-safe Rust with no `unsafe`.
+- **Your originals are safe.** Extraction never overwrites existing files, and building never changes your source files.
+- **Honest limits:** parsers run inside the app (a very pathological file can keep a processor core busy), and the integrity checks catch damage, not deliberate forgery. The full list is in [`docs/security.md`](docs/security.md).
+
+---
+
+## Speed and size (measured on a MacBook Air M1, 8 GB)
+
+| | Result |
+|---|---|
+| Open the app | about 0.3 seconds, about 70 MB of memory when idle |
+| Keyword index of 651 files (9 MB of text) | under 2 seconds |
+| Search by meaning | roughly 9 to 11 passages per second with the fp16 model, so a few thousand passages take minutes, not seconds |
+| Memory while search-by-meaning model is loaded | about 0.8 GB (freed automatically after a few idle minutes) |
+| Added by the index | a few MB for a few thousand passages (it mostly compresses well) |
+
+KnowZIP tells you the expected time and disk space before it starts, and refuses to start if the disk is too full. On battery power it uses one processor core to save energy. Full numbers and how they were measured: [`docs/performance.md`](docs/performance.md).
+
+---
+
+## What works and what does not (yet)
+
+**Works and is tested:** everything above on macOS with Apple silicon: building, indexing, searching, answering with citations, the evidence ratings, drag and drop, Open With, the model manager, the in-place update and recovery, the extract action, the setup wizard, the command line. 168 automated tests, 37 interface tests (including an accessibility checker), a fuzzing and attack suite, and a retrieval evaluation (`docs/evaluation.md`).
+
+**Honest caveats**
+- **Windows and Linux** are built by the automated checks but nobody has run the app there yet.
+- **GPU options** (NVIDIA CUDA, Vulkan, Windows DirectML) are in the code and compile in automation, but have never been run on real hardware. Apple Metal works. Core ML works but is not faster for this model. See [`docs/acceleration.md`](docs/acceleration.md).
+- **The Finder right-click item** is installed and registered correctly with macOS, but the final click in Finder's menu has not been tried by hand.
+- **Screen readers:** automated accessibility checks pass, but a real VoiceOver or NVDA session has not been done.
+- **Answer quality depends on the small model.** In our test the smallest model answered about 56 to 60 percent of questions correctly, and searching across languages is still weak (about 14 percent on first try). The evidence rating exists precisely because of this: treat *Weak* answers as leads, not facts. Bigger models do better.
+- **The app is not signed**, so other Macs show a one-time warning.
+- **Not built yet:** OCR for images and scanned PDFs, reading source code by structure, a published PyPI release (the pip package builds and installs locally, but nothing has been published yet beyond the name-reserving placeholder).
+
+---
+
+## For developers
+
+```
+crates/archive          ZIP building, inspecting, safe extraction, in-place update with journal
+crates/extractor        text out of each file format
+crates/indexer          chunking, summaries, entities, building and estimating
+crates/knowledge        the .knowzip format: manifest, SQLite catalog, vectors
+crates/retrieval        keyword, meaning and entity search, rank fusion, query routing
+crates/answer           context, prompts, citation checking, evidence rating
+crates/inference        the embedding model (ONNX Runtime) and answer models (llama.cpp or Ollama)
+crates/model-manager    model catalogue, hardware advice, verified downloads
+crates/verifier         integrity checks
+crates/hardware-detection   what this computer can do
+apps/cli                the knowzip command
+apps/desktop            the Tauri desktop app (Rust core, plain HTML/JS interface)
+tests/security          fuzzers and attack tests
+benchmarks/             retrieval evaluation and measurements
+```
+
+```bash
+cargo test --workspace --exclude knowzip-security-tests      # main tests
+cargo test --release -p knowzip-security-tests               # fuzzing and attack tests
+(cd apps/desktop/ui-tests && npm install && npm test)        # interface and accessibility tests
+cargo clippy --workspace --all-targets -- -D warnings
+cargo deny check                                             # licenses and known vulnerabilities
+```
+
+More: [`docs/architecture.md`](docs/architecture.md), [`docs/development.md`](docs/development.md), [`docs/archive-spec.md`](docs/archive-spec.md) (the file format), [`docs/answering.md`](docs/answering.md) (how answers are checked), [`docs/desktop.md`](docs/desktop.md), [`docs/evaluation.md`](docs/evaluation.md), [`docs/release.md`](docs/release.md) (signing and releasing), [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md). The original specification is in [`docs/spec.txt`](docs/spec.txt).
+
+---
 
 ## License
-MIT, Copyright (c) 2026 Saicharan Sreedhara. You may use, modify and redistribute KnowZIP, including commercially, as long as the copyright notice and the license text in `LICENSE` stay with copies of the code. Third-party components (llama.cpp, ONNX Runtime, the Rust crates and the models) keep their own licenses; see `docs/model-management.md` for the models.
+
+MIT, Copyright (c) 2026 Saicharan Sreedhara. You may use, modify and redistribute KnowZIP, including commercially, as long as the copyright notice and the license text in [`LICENSE`](LICENSE) stay with copies of the code. Third-party components (llama.cpp, ONNX Runtime, the Rust libraries and the models) keep their own licenses, listed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
