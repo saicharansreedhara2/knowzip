@@ -463,3 +463,21 @@ test('the Finder right-click item is offered only where supported and toggles', 
   await other.click(other.$('#nav [data-screen="settings"]')); await tick(50);
   assert.equal(other.$('#finder-action').hidden, true);
 });
+
+test('the knowzip command can be installed from Settings, with a PATH hint when needed', async () => {
+  let state = { supported: true, installed: false, stale: false, link: null, path_hint: null };
+  const ui = await boot({ cli_tool_status: () => state, cli_tool_set: (a) => { state = a.enabled ? { supported: true, installed: true, stale: false, link: '/Users/me/.local/bin/knowzip', path_hint: 'export PATH="$HOME/.local/bin:$PATH"' } : { supported: true, installed: false, stale: false, link: null, path_hint: null }; return state; } });
+  await ui.click(ui.$('#nav [data-screen="settings"]')); await tick(50);
+  assert.match(ui.$('#cli-tool').textContent, /no administrator password/);
+  assert.equal(ui.$('#cli-remove'), null);
+  await ui.click(ui.$('#cli-install')); await tick(50);
+  assert.deepEqual(ui.called('cli_tool_set')[0][1], { enabled: true });
+  assert.match(ui.$('#cli-tool').textContent, /Installed at \/Users\/me\/\.local\/bin\/knowzip/);
+  assert.equal(ui.$('#cli-tool pre').textContent, 'export PATH="$HOME/.local/bin:$PATH"');
+  await ui.click(ui.$('#cli-remove')); await tick(50);
+  assert.deepEqual(ui.called('cli_tool_set')[1][1], { enabled: false });
+  assert.match(ui.$('#cli-tool').textContent, /Adds a "knowzip" command/);
+  const win = await boot({ cli_tool_status: () => ({ supported: false, installed: false, stale: false, link: null, path_hint: null }) });
+  await win.click(win.$('#nav [data-screen="settings"]')); await tick(50);
+  assert.equal(win.$('#cli-tool').hidden, true);
+});

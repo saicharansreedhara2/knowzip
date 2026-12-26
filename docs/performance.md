@@ -19,6 +19,9 @@ All numbers are from one machine: a MacBook Air, Apple M1, 8 GB, macOS, release 
 * Batch size stays 1 on purpose: this int8 model quantizes per batch, so larger batches change vectors slightly.
 * Not fixed: the 0.9 GB memory cost of the model itself. A smaller or fp16/Core ML build of the model would be the way to reduce it.
 
+## Core ML on Macs (tried, not faster yet)
+`E5Options { coreml: true }` runs the embedder through Apple's Core ML (Neural Engine and GPU) and is kept as an opt-in, with the processor path unchanged and still the default. With the current **int8** model it was no faster on an M1 (5.3 and 6.1 passages/s against 5.1 and 6.4 on the processor), because Core ML cannot run int8-quantized operations and hands them back to the processor. Its vectors stay close to the processor's (cosine above 0.98, tested). A real gain would need the larger fp32 or fp16 version of the model, which is a new download and has not been tried. It is not exposed in Settings until it is shown to help.
+
 ## Estimates (shown before building)
 Computed from file names and sizes only, so they are instant, and shown as ranges. Checked against the corpus above: passages 4,454 actual against 3,141 to 10,208 predicted; build time with search by meaning 26 minutes actual against 16 to 52 minutes predicted; keyword-only build time under a minute (1.8 s). The ranges lean wide on purpose. Files with many repeated passages (duplicate crate versions here) come out smaller than predicted, because repeats are only found by reading. The speed of embedding is learned from your own builds and used for the next estimate.
 

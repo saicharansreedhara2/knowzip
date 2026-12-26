@@ -692,6 +692,25 @@ async function renderSettings() {
   };
   drawFinder();
 
+  const cliBox = h('div', { class: 'card', id: 'cli-tool' });
+  root.append(cliBox);
+  const drawCli = async () => {
+    try {
+      const c = await call('cli_tool_status');
+      if (!c.supported) { cliBox.hidden = true; return; }
+      const set = async (enabled) => { try { await call('cli_tool_set', { enabled }); } finally { drawCli(); } };
+      clear(cliBox).append(h('h3', {}, 'Command line'),
+        h('p', { class: 'small' }, c.installed
+          ? (c.stale ? `The command at ${c.link} points to an older or moved copy of KnowZIP. Reinstall to fix it.` : `Installed at ${c.link}. Open a new Terminal window and type: knowzip --help`)
+          : 'Adds a "knowzip" command to Terminal, so you can build, index, search and ask from the command line. It is only a link to this app: nothing else is installed and no administrator password is needed.'),
+        c.installed && c.path_hint ? h('div', { class: 'banner small' }, 'This folder is not searched by default. Add this line to your shell start-up file (for example ~/.zshrc), then open a new Terminal window:', h('pre', { class: 'mono' }, c.path_hint)) : null,
+        h('div', { class: 'row' },
+          h('button', { class: 'btn', id: 'cli-install', onclick: () => set(true) }, c.installed ? (c.stale ? 'Reinstall' : 'Reinstall') : 'Install the command'),
+          c.installed ? h('button', { class: 'btn', id: 'cli-remove', onclick: () => set(false) }, 'Remove') : null));
+    } catch { cliBox.hidden = true; }
+  };
+  drawCli();
+
   root.append(h('div', { class: 'card' }, h('h3', {}, 'Privacy'),
     h('ul', { class: 'small' },
       h('li', {}, 'Your documents, questions and answers are processed on this computer only.'),

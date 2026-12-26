@@ -57,13 +57,19 @@ fn sha256_file(path: &Path) -> std::io::Result<String> {
 }
 
 /// How the embedding model uses the CPU.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct E5Options {
     /// Worker threads; `None` lets ONNX Runtime choose (about one per core).
     pub threads: Option<usize>,
     /// Let idle worker threads spin-wait between operators. Off by default: measured,
     /// it was slower and used about 5x the CPU time (heat, battery) while waiting.
     pub spin_wait: bool,
+    /// Run on the Apple Neural Engine / GPU through Core ML (Macs only). Falls
+    /// back to the processor for anything Core ML cannot run, and is ignored
+    /// on other systems. Vectors differ very slightly from the processor's.
+    pub coreml: bool,
+    /// Where Core ML keeps its compiled copy of the model, so it is compiled once.
+    pub coreml_cache: Option<std::path::PathBuf>,
 }
 
 impl E5Embedder {
@@ -93,6 +99,16 @@ impl E5Embedder {
             builder = builder.with_intra_threads(n.max(1)).map_err(|e| load_err(&e))?;
         }
         builder = builder.with_intra_op_spinning(opts.spin_wait).map_err(|e| load_err(&e))?;
+        #[cfg(target_os = "macos")]
+        if opts.coreml {
+            use ort::ep::{coreml::ComputeUnits, CoreML};
+            let mut ep = CoreML::default().with_compute_units(ComputeUnits::All).with_static_input_shapes(false);
+            if let Some(dir) = &opts.coreml_cache {
+                std::fs::create_dir_all(dir).map_err(|e| load_err(&e))?;
+                ep = ep.with_model_cache_dir(dir.to_string_lossy());
+            }
+            builder = builder.with_execution_providers([ep.build()]).map_err(|e| load_err(&e))?;
+        }
         let session = builder.commit_from_file(&model).map_err(|e| load_err(&e))?;
         let wants_token_type_ids = session.inputs().iter().any(|i| i.name() == "token_type_ids");
 

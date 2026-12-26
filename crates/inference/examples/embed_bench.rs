@@ -25,13 +25,13 @@ fn main() {
         }
     }
     texts.truncate(n);
-    let emb = E5Embedder::load_with(a[1].as_ref(), E5Options { threads, spin_wait: a[4] == "spin" }).unwrap();
+    let emb = E5Embedder::load_with(a[1].as_ref(), E5Options { threads, spin_wait: a[4] == "spin", coreml: std::env::var_os("KZ_COREML").is_some(), coreml_cache: Some(std::env::temp_dir().join("kz-coreml-cache")) }).unwrap();
     let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
     emb.embed_passages(&refs[..4]).unwrap(); // warm up
     let t = Instant::now();
     emb.embed_passages(&refs).unwrap();
     let s = t.elapsed().as_secs_f64();
-    println!("threads={} {} passages={} {:.1}/s", a[3], a[4], refs.len(), refs.len() as f64 / s);
+    println!("threads={} {} coreml={} passages={} {:.1}/s", a[3], a[4], std::env::var_os("KZ_COREML").is_some(), refs.len(), refs.len() as f64 / s);
 }
 
 fn walk(d: &str) -> Vec<std::path::PathBuf> {

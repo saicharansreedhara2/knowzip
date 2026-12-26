@@ -20,3 +20,7 @@ ureq = { version = "3.6.0", features = ["json"] }
 llama = ["dep:llama-cpp-2"]
 # Apple GPU acceleration for llama.cpp.
 metal = ["llama", "llama-cpp-2/metal"]
+
+# Core ML execution provider (Apple Neural Engine / GPU), an opt-in speed-up on Macs.
+[target.'cfg(target_os = "macos")'.dependencies]
+ort = { version = "2.0.0-rc.15", features = ["coreml"] }

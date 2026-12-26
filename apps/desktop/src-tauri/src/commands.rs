@@ -210,6 +210,42 @@ async fn finder_action_set(enabled: bool) -> R<FinderActionDto> {
     .await
 }
 
+fn cli_state() -> CliToolDto {
+    use crate::cli_install as ci;
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let dirs = ci::candidate_dirs(home.as_deref());
+    let found = std::env::current_exe().ok().and_then(|exe| ci::find(&dirs, &exe));
+    CliToolDto {
+        supported: cfg!(unix),
+        installed: found.is_some(),
+        stale: found.as_ref().is_some_and(|f| !f.current),
+        path_hint: found.as_ref().and_then(|f| ci::path_hint(&f.link)),
+        link: found.map(|f| f.link.to_string_lossy().into_owned()),
+    }
+}
+
+#[tauri::command]
+async fn cli_tool_status() -> R<CliToolDto> {
+    blocking(|| Ok(cli_state())).await
+}
+
+#[tauri::command]
+async fn cli_tool_set(enabled: bool) -> R<CliToolDto> {
+    blocking(move || {
+        use crate::cli_install as ci;
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let dirs = ci::candidate_dirs(home.as_deref());
+        if enabled {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            ci::install(&dirs, &exe).map_err(|e| e.to_string())?;
+        } else {
+            ci::remove(&dirs).map_err(|e| e.to_string())?;
+        }
+        Ok(cli_state())
+    })
+    .await
+}
+
 #[tauri::command]
 async fn unload_models(app: State<'_, App>) -> R<bool> {
     let core = app.core.clone();
@@ -341,7 +377,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             pick_zip, pick_folder, pick_files, pick_folders, pick_gguf, pick_save, open_archive, close_archive, preview, search, build_index,
-            create_archive, plan_selection, cancel_work, build_index_in_place, estimate_build, recover_archive, resources, unload_models, finder_action_status, finder_action_set, take_pending_open, ask, cancel_ask, models, download_plan, download, cancel_download,
+            create_archive, plan_selection, cancel_work, build_index_in_place, estimate_build, recover_archive, resources, unload_models, finder_action_status, finder_action_set, cli_tool_status, cli_tool_set, take_pending_open, ask, cancel_ask, models, download_plan, download, cancel_download,
             verify_model, use_model, remove_model, import_gguf, get_settings, set_settings, cache_info, clear_cache
         ])
         .build(tauri::generate_context!())

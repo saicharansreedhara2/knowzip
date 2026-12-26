@@ -61,3 +61,6 @@ The default writes a **new ZIP** (entries are copied as stored, so dates and per
 
 ## Memory and power
 Models are loaded on first use and freed after a configurable idle time (default 5 minutes, never while a job runs); they reload on demand. Indexing and embedding use one core (Efficient), two (Balanced) or all (Maximum); on battery power or in low power mode they drop to one core unless turned off. Spin-waiting in the model runtime is always off. Measurements are in `docs/performance.md`.
+
+## The `knowzip` command
+Settings > Command line adds a link named `knowzip` (in `/usr/local/bin` if writable, otherwise `~/.local/bin`, with the PATH line to add) that points at the app itself. The app checks the name it was started under and behaves as the command line tool when it is `knowzip`, so no second program is shipped. It never replaces a different program named `knowzip`, and Remove only deletes links it made. macOS and Linux only; Windows would need a console-subsystem helper.

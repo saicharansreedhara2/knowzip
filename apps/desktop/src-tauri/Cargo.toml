@@ -15,15 +15,16 @@ path = "src/main.rs"
 
 [features]
 # In-process llama.cpp generation (needs cmake and a C++ toolchain).
-llama = ["knowzip-inference/llama"]
+llama = ["knowzip-inference/llama", "knowzip-cli/llama"]
 # Apple GPU acceleration for llama.cpp.
-metal = ["llama", "knowzip-inference/metal"]
+metal = ["llama", "knowzip-inference/metal", "knowzip-cli/metal"]
 
 [build-dependencies]
 tauri-build = { version = "2.8.1", features = [] }
 
 [dependencies]
 knowzip-answer = { version = "0.1.0", path = "../../../crates/answer" }
+knowzip-cli = { version = "0.1.0", path = "../../cli" }
 knowzip-archive = { version = "0.1.0", path = "../../../crates/archive" }
 knowzip-extractor = { version = "0.1.0", path = "../../../crates/extractor" }
 knowzip-hardware-detection = { version = "0.1.0", path = "../../../crates/hardware-detection" }

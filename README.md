@@ -31,6 +31,7 @@ cargo run -p knowzip-cli -- verify out.zip --full
 cargo run -p knowzip-cli -- build <folder> out.zip --embed   # adds semantic search
 cargo run -p knowzip-cli -- search out.zip "your query" [--mode hybrid|keyword|vector]
 ```
+The command on your PATH: in the desktop app, Settings > Command line > Install (a link to the app, no administrator password), or `cargo install --path apps/cli --features metal`.
 Evaluation: `cargo run --release -p knowzip-eval -- --distractors 400 --sweep`.
 Format details: `docs/archive-spec.md`. Performance measurements: `docs/performance.md`. Results: `docs/evaluation.md`.
 

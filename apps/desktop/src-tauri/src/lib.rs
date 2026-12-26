@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 mod commands;
+pub mod cli_install;
 pub mod finder_action;
 pub mod core;
 pub mod dto;

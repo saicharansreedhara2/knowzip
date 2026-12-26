@@ -126,7 +126,7 @@ impl Settings {
             Performance::Balanced => Some(2),
             Performance::Maximum => None,
         };
-        knowzip_inference::E5Options { threads, spin_wait: false }
+        knowzip_inference::E5Options { threads, spin_wait: false, ..Default::default() }
     }
 
     pub fn threads(&self) -> i32 {

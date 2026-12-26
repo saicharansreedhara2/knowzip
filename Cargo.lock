@@ -2525,6 +2525,7 @@ version = "0.1.0"
 dependencies = [
  "knowzip-answer",
  "knowzip-archive",
+ "knowzip-cli",
  "knowzip-extractor",
  "knowzip-hardware-detection",
  "knowzip-indexer",

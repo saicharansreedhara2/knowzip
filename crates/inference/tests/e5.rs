@@ -93,13 +93,27 @@ fn the_model_can_be_freed_and_loaded_again_with_other_thread_settings() {
     let Some(dir) = model_dir() else { return eprintln!("skipped: embedding model not installed") };
     let texts = ["The quokka lives on Rottnest Island."];
     let a = {
-        let e = E5Embedder::load_with(&dir, E5Options { threads: Some(1), spin_wait: false }).unwrap();
+        let e = E5Embedder::load_with(&dir, E5Options { threads: Some(1), ..Default::default() }).unwrap();
         e.embed_passages(&texts).unwrap()
     }; // dropped here
-    let e2 = E5Embedder::load_with(&dir, E5Options { threads: Some(2), spin_wait: false }).unwrap();
+    let e2 = E5Embedder::load_with(&dir, E5Options { threads: Some(2), ..Default::default() }).unwrap();
     let b = e2.embed_passages(&texts).unwrap();
     let cos: f32 = a[0].iter().zip(&b[0]).map(|(x, y)| x * y).sum();
     assert!(cos > 0.999, "thread count must not change the vectors (cosine {cos})");
     let e3 = E5Embedder::load(&dir).unwrap(); // a third, default-configured one alongside
     assert_eq!(e3.embed_passages(&texts).unwrap()[0].len(), a[0].len());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn core_ml_option_loads_and_gives_nearly_the_same_vectors() {
+    let Some(dir) = model_dir() else { return eprintln!("skipped: embedding model not installed") };
+    let cache = std::env::temp_dir().join("kz-coreml-test-cache");
+    let text = ["The quokka lives on Rottnest Island.", "Staff receive 27 days of annual leave."];
+    let cpu = E5Embedder::load(&dir).unwrap().embed_passages(&text).unwrap();
+    let ml = E5Embedder::load_with(&dir, E5Options { coreml: true, coreml_cache: Some(cache), ..Default::default() }).unwrap().embed_passages(&text).unwrap();
+    for (a, b) in cpu.iter().zip(&ml) {
+        let cos: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
+        assert!(cos > 0.98, "Core ML vectors must stay close to the processor's (cosine {cos})");
+    }
 }

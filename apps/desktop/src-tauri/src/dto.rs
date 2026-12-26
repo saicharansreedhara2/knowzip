@@ -277,3 +277,15 @@ pub struct FinderActionDto {
     pub installed: bool,
     pub menu_title: String,
 }
+
+/// State of the optional `knowzip` command.
+#[derive(Debug, Clone, Serialize)]
+pub struct CliToolDto {
+    pub supported: bool,
+    pub installed: bool,
+    /// The link exists but points somewhere other than this copy of the app.
+    pub stale: bool,
+    pub link: Option<String>,
+    /// A line to add to the shell start-up file when the link is not in a folder searched by default.
+    pub path_hint: Option<String>,
+}
