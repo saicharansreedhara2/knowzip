@@ -7,6 +7,8 @@ KnowZIP turns an ordinary ZIP file into something you can talk to. Put your docu
 Your files are never uploaded anywhere. There is no account and no tracking.
 
 > **Status:** working and tested on macOS (Apple silicon). Windows and Linux builds compile in automation but have not been run by hand yet. The app is not signed, so on another Mac you have to approve it the first time. See [What works and what does not](#what-works-and-what-does-not-yet).
+>
+> **Testers wanted:** all hands-on testing so far was done on one Mac. If you use **Windows or Linux**, an **Intel Mac**, or an **NVIDIA, AMD, Intel or Vulkan/DirectML GPU**, please try it and tell us what happens, good or bad. See [Help us test](#help-us-test-other-systems-and-gpus).
 
 ---
 
@@ -186,7 +188,28 @@ KnowZIP tells you the expected time and disk space before it starts, and refuses
 - **Screen readers:** automated accessibility checks pass, but a real VoiceOver or NVDA session has not been done.
 - **Answer quality depends on the small model.** In our test the smallest model answered about 56 to 60 percent of questions correctly, and searching across languages is still weak (about 14 percent on first try). The evidence rating exists precisely because of this: treat *Weak* answers as leads, not facts. Bigger models do better.
 - **The app is not signed**, so other Macs show a one-time warning.
-- **Not built yet:** OCR for images and scanned PDFs, reading source code by structure, a published PyPI release (the pip package builds and installs locally, but nothing has been published yet beyond the name-reserving placeholder).
+- **Not built yet:** OCR for images and scanned PDFs, reading source code by structure, a published PyPI release (the pip package builds and installs locally, but nothing has been published yet beyond the name-reserving placeholder). Testing on other systems is in [Help us test](#help-us-test-other-systems-and-gpus).
+
+---
+
+## Help us test other systems and GPUs
+
+KnowZIP has been used and tested by hand on **one computer: a MacBook Air with Apple silicon (macOS 15)**. Everything else is untested in practice. The code for other systems exists and compiles in automated checks, but nobody has run it, so it will very likely have bugs we cannot see from here. **We would love your help.**
+
+**Especially welcome**
+- **Windows** (10 or 11): the desktop app, the `knowzip` command, file association and drag and drop, the DirectML option.
+- **Linux** (any distribution): the desktop app (needs WebKitGTK), the command line, the Vulkan and CUDA options.
+- **Intel Macs** and **older macOS versions** (the app targets macOS 12 and later).
+- **GPUs:** NVIDIA (CUDA), AMD and Intel (Vulkan), Windows GPUs (DirectML). These backends have never run on real hardware, so a report that "it works, and it was this fast" is as valuable as a bug report.
+- **Screen reader users:** VoiceOver, NVDA, JAWS or Orca. The accessibility work so far is automated checks only.
+- **Real documents:** your own mix of PDFs, Office files and notes, especially in languages other than English.
+
+**What to try:** install it, build an index for a folder of your own files, search, ask a question, extract a file, and (if you have a GPU) turn on the matching option in Settings, then tell us whether it was used and how long indexing took.
+
+**How to report**
+- Open an issue on GitHub and include your operating system and version, your computer and GPU, how you installed KnowZIP, the output of `knowzip hardware`, what you did, and what you expected compared with what happened. Screenshots help.
+- **Found the cause? Send a pull request.** Fixes, ports, tests and documentation improvements are all welcome, and so are suggestions and ideas, even half-formed ones. See [`CONTRIBUTING.md`](CONTRIBUTING.md) for how to build, test and what we look for.
+- Security problems: please report them privately (see [`docs/security.md`](docs/security.md)) instead of opening a public issue.
 
 ---
 
