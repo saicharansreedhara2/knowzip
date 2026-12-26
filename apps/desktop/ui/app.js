@@ -235,7 +235,7 @@ function addSources(paths) {
   const before = b.sources.length;
   for (const p of paths) if (!b.sources.includes(p)) b.sources.push(p);
   if (b.sources.length === before) return;
-  b.target = b.target; refreshBuild(); renderBuild();
+  refreshBuild(); renderBuild();
 }
 
 /** Recompute the layout preview and the estimate; stale answers are ignored. */
@@ -243,6 +243,7 @@ async function refreshBuild() {
   const b = S.build; if (!b) return;
   const token = ++b.token;
   b.plan = b.est = null; b.planError = b.estError = null;
+  if (b.targetSuggested) b.target = null; // a suggestion follows what is chosen; a name the person picked stays
   if (!b.sources.length) { drawBuildDetails(); return; }
   const target = b.inPlace ? null : b.target;
   const jobs = [];
@@ -251,6 +252,10 @@ async function refreshBuild() {
   }
   jobs.push(invoke('estimate_build', { sources: b.sources, embed: b.embed && embeddingReady(), inPlace: b.inPlace, target }).then((r) => { if (token === b.token) b.est = r; }, (e) => { if (token === b.token) b.estError = String(e); }));
   await Promise.all(jobs);
+  // One click should be enough: suggest a place and name next to the originals (changeable).
+  if (token === b.token && !b.target && !b.inPlace) {
+    try { const t = await invoke('suggest_target', { sources: b.sources, existingZip: b.kind === 'index' }); if (t && token === b.token && !b.target) { b.target = t; b.targetSuggested = true; } } catch { /* the person can still choose */ }
+  }
   if (token === b.token && S.screen === 'create') drawBuildDetails();
 }
 
@@ -334,8 +339,9 @@ function drawBuildDetails() {
   if (needsTarget) {
     const def = isCreate ? (b.sources.length === 1 ? baseName(b.sources[0]).replace(/\.zip$/i, '') : 'KnowZIP') + '.zip' : b.name.replace(/\.zip$/i, '') + '.knowzip.zip';
     box.append(h('div', { class: 'card' }, h('div', { class: 'row' }, h('strong', {}, 'Save the new ZIP as'),
-      h('button', { class: 'btn', id: 'pick-target', onclick: async () => { const t = await call('pick_save', { defaultName: def }); if (t) { b.target = t; refreshBuild(); drawBuildDetails(); } } }, b.target ? 'Change…' : 'Choose…')),
-      h('p', { class: 'mono small', id: 'target-path' }, b.target || 'Not chosen yet')));
+      h('button', { class: 'btn', id: 'pick-target', onclick: async () => { const t = await call('pick_save', { defaultName: def }); if (t) { b.target = t; b.targetSuggested = false; refreshBuild(); drawBuildDetails(); } } }, b.target ? 'Change…' : 'Choose…')),
+      h('p', { class: 'mono small', id: 'target-path' }, b.target || 'Not chosen yet'),
+      b.target && b.targetSuggested ? h('p', { class: 'small muted' }, 'Suggested: next to your originals. Choose Change to save somewhere else or use another name.') : null));
   }
   const ok = b.sources.length && b.est && !b.estError && b.est.enough_space && (!isCreate || (b.plan && !b.planError)) && (!needsTarget || b.target);
   actions.append(h('div', { class: 'row' },

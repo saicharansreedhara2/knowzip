@@ -78,7 +78,8 @@ fn absolute(p: &Path) -> std::io::Result<PathBuf> {
     Ok(out)
 }
 
-fn common_ancestor(dirs: &[PathBuf]) -> Option<PathBuf> {
+/// The closest folder that contains all of `dirs` (None when they only share a drive root).
+pub fn common_ancestor(dirs: &[PathBuf]) -> Option<PathBuf> {
     let mut it = dirs.iter();
     let mut common: Vec<Component> = it.next()?.components().collect();
     for d in it {

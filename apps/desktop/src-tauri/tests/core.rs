@@ -584,3 +584,21 @@ fn search_by_meaning_survives_the_model_being_freed_while_an_archive_is_open() {
     let models = c.models();
     assert_eq!(models.models.iter().filter(|m| m.kind == "embedding" && m.preferred).count(), 1);
 }
+
+#[test]
+fn the_suggested_save_location_is_next_to_the_originals_and_never_an_existing_file() {
+    let d = tempdir().unwrap();
+    let c = core_in(d.path());
+    let folder = sample_folder(d.path());
+    let t = c.suggest_target(std::slice::from_ref(&folder), false).unwrap();
+    assert_eq!(t, d.path().join("docs.zip").to_string_lossy());
+    fs::write(d.path().join("docs.zip"), "taken").unwrap();
+    assert_eq!(c.suggest_target(std::slice::from_ref(&folder), false).unwrap(), d.path().join("docs (2).zip").to_string_lossy());
+    // several items: named KnowZIP, beside their common folder
+    let multi = c.suggest_target(&[folder.join("policy.txt"), folder.join("sub/notes.md")], false).unwrap();
+    assert_eq!(multi, folder.join("KnowZIP.zip").to_string_lossy());
+    // adding an index to a ZIP: name.knowzip.zip beside it
+    let z = plain_zip(d.path());
+    assert_eq!(c.suggest_target(&[z], true).unwrap(), d.path().join("plain.knowzip.zip").to_string_lossy());
+    assert!(c.suggest_target(&[], false).is_err());
+}

@@ -148,6 +148,12 @@ async fn create_archive(app: State<'_, App>, window: AppHandle, sources: Vec<Str
 }
 
 #[tauri::command]
+async fn suggest_target(app: State<'_, App>, sources: Vec<String>, existing_zip: bool) -> R<String> {
+    let core = app.core.clone();
+    blocking(move || core.suggest_target(&sources.into_iter().map(PathBuf::from).collect::<Vec<_>>(), existing_zip)).await
+}
+
+#[tauri::command]
 async fn plan_selection(app: State<'_, App>, sources: Vec<String>, target: Option<String>) -> R<SelectionPlanDto> {
     let core = app.core.clone();
     blocking(move || {
@@ -414,7 +420,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             pick_zip, pick_folder, pick_files, pick_folders, pick_gguf, pick_save, open_archive, close_archive, preview, search, build_index,
-            create_archive, plan_selection, cancel_work, build_index_in_place, estimate_build, recover_archive, resources, acceleration, extract_archive, reveal_path, unload_models, finder_action_status, finder_action_set, cli_tool_status, cli_tool_set, take_pending_open, ask, cancel_ask, models, download_plan, download, cancel_download,
+            create_archive, plan_selection, suggest_target, cancel_work, build_index_in_place, estimate_build, recover_archive, resources, acceleration, extract_archive, reveal_path, unload_models, finder_action_status, finder_action_set, cli_tool_status, cli_tool_set, take_pending_open, ask, cancel_ask, models, download_plan, download, cancel_download,
             verify_model, use_model, remove_model, import_gguf, get_settings, set_settings, cache_info, clear_cache
         ])
         .build(tauri::generate_context!())

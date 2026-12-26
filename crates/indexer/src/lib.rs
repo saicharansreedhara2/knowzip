@@ -15,5 +15,5 @@ pub use estimate::{
     check_space, estimate, free_space, scan_paths, scan_zip, human_bytes, human_duration, Estimate, EstimateInputs, Range, SourceFile, WriteMode,
     DEFAULT_EMBED_PER_SEC,
 };
-pub use selection::{plan_selection, PlanError, PlannedFile, SelectionPlan, SkippedFile};
+pub use selection::{common_ancestor, plan_selection, PlanError, PlannedFile, SelectionPlan, SkippedFile};
 pub use pipeline::{build_from_selection, build_knowzip, index_existing_zip, index_in_place, recover_in_place, BuildOptions, BuildStats, Error, Progress, Stage};

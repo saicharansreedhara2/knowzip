@@ -708,3 +708,18 @@ test('text colours meet WCAG AA contrast (4.5:1) in the light and dark themes', 
   }
   assert.deepEqual(failures, [], 'low-contrast colour pairs');
 });
+
+test('a place and name are suggested next to the originals, so one click is enough, and can be changed', async () => {
+  const ui = await boot({ take_pending_open: ['/Users/me/Docs'], plan_selection: PLAN(), estimate_build: EST(), suggest_target: '/Users/me/Docs.zip', pick_save: '/Users/me/Desktop/mine.zip', create_archive: () => archive('ready') });
+  await tick(80);
+  assert.equal(ui.$('#screen-create').hidden, false);
+  assert.equal(ui.$('#target-path').textContent, '/Users/me/Docs.zip');
+  assert.match(ui.$('#screen-create').textContent, /Suggested: next to your originals/);
+  assert.equal(ui.$('#go').disabled, false, 'no extra step needed');
+  assert.deepEqual(ui.called('suggest_target')[0][1], { sources: ['/Users/me/Docs'], existingZip: false });
+  await ui.click(ui.$('#pick-target')); await tick(40);
+  assert.equal(ui.$('#target-path').textContent, '/Users/me/Desktop/mine.zip');
+  assert.doesNotMatch(ui.$('#screen-create').textContent, /Suggested: next to/, 'a chosen name is not described as a suggestion');
+  await ui.click(ui.$('#go'));
+  assert.deepEqual(ui.called('create_archive')[0][1], { sources: ['/Users/me/Docs'], target: '/Users/me/Desktop/mine.zip', embed: true });
+});

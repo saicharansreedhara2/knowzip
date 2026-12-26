@@ -792,6 +792,43 @@ impl Core {
         .into())
     }
 
+    /// A sensible place and name for the result, so one click is enough: next to the originals (or in
+    /// Documents when that folder cannot be written to), named after what was chosen, and never the
+    /// name of an existing file. `existing_zip` is for adding an index to a ZIP (`name.knowzip.zip`).
+    pub fn suggest_target(&self, sources: &[PathBuf], existing_zip: bool) -> CoreResult<String> {
+        let first = sources.first().ok_or("choose at least one file or folder")?;
+        let parent_of = |p: &PathBuf| p.parent().map(Path::to_path_buf).filter(|d| !d.as_os_str().is_empty());
+        let (dir, stem) = if existing_zip {
+            (parent_of(first), format!("{}.knowzip", first.file_stem().map_or_else(|| "archive".into(), |n| n.to_string_lossy().into_owned())))
+        } else if sources.len() == 1 {
+            (parent_of(first), first.file_stem().map_or_else(|| "KnowZIP".into(), |n| n.to_string_lossy().into_owned()))
+        } else {
+            let parents: Vec<PathBuf> = sources.iter().filter_map(parent_of).collect();
+            (knowzip_indexer::common_ancestor(&parents), "KnowZIP".to_string())
+        };
+        let writable = |d: &Path| {
+            let probe = d.join(format!(".knowzip-probe-{}", std::process::id()));
+            let ok = fs::write(&probe, b"").is_ok();
+            let _ = fs::remove_file(&probe);
+            ok
+        };
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let dir = dir
+            .filter(|d| writable(d))
+            .or_else(|| home.as_ref().map(|h| h.join("Documents")).filter(|d| d.is_dir() && writable(d)))
+            .or(home)
+            .ok_or("could not find a folder to save in")?;
+        let clean: String = stem.chars().map(|c| if matches!(c, '/' | '\\' | ':' | '\0') { '_' } else { c }).collect();
+        for n in 1..10_000 {
+            let name = if n == 1 { format!("{clean}.zip") } else { format!("{clean} ({n}).zip") };
+            let p = dir.join(name);
+            if !p.exists() && !p.with_extension("zip.tmp").exists() {
+                return Ok(p.to_string_lossy().into_owned());
+            }
+        }
+        Err("could not find a free file name".into())
+    }
+
     /// What a new ZIP made from these files and folders would contain (nothing is written).
     pub fn plan_selection(&self, sources: &[PathBuf], out: Option<&Path>) -> CoreResult<SelectionPlanDto> {
         let plan = knowzip_indexer::plan_selection(sources, out).map_err(err)?;
