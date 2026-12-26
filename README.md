@@ -21,15 +21,18 @@ Models are cached globally, never inside archives. Dev setup used `~/.cache/know
 
 ## Try it
 ```
-cargo run -p knowzip-cli -- build <folder> out.zip
-cargo run -p knowzip-cli -- index existing.zip indexed.zip   # add a layer to a plain ZIP
+cargo run -p knowzip-cli -- estimate <folder-or-files...> [--embed]   # size, time and disk space, nothing written
+cargo run -p knowzip-cli -- build <folder-or-files...> -o out.zip     # any mix of files and folders
+cargo run -p knowzip-cli -- index existing.zip indexed.zip   # add a layer to a plain ZIP (new file, entries copied as stored)
+cargo run -p knowzip-cli -- index existing.zip --in-place    # opt-in: update the ZIP itself (journaled, verified, rolled back on failure)
+cargo run -p knowzip-cli -- recover existing.zip             # finish or undo an interrupted in-place update
 cargo run -p knowzip-cli -- info out.zip
 cargo run -p knowzip-cli -- verify out.zip --full
 cargo run -p knowzip-cli -- build <folder> out.zip --embed   # adds semantic search
 cargo run -p knowzip-cli -- search out.zip "your query" [--mode hybrid|keyword|vector]
 ```
 Evaluation: `cargo run --release -p knowzip-eval -- --distractors 400 --sweep`.
-Format details: `docs/archive-spec.md`. Results: `docs/evaluation.md`.
+Format details: `docs/archive-spec.md`. Performance measurements: `docs/performance.md`. Results: `docs/evaluation.md`.
 
 ## Security
 KnowZIP treats every ZIP and every file in it as hostile. What is protected, how it was tested (fuzzing, decompression bombs, crafted catalogs), the vulnerabilities that testing found and fixed, and what is still not protected are in `docs/security.md`.

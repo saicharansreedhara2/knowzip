@@ -9,7 +9,7 @@ use std::{
 use clap::{Parser, Subcommand, ValueEnum};
 use knowzip_archive::{inspect, Limits};
 use knowzip_extractor::Registry;
-use knowzip_indexer::{build_knowzip, index_existing_zip, BuildOptions, BuildStats, Stage};
+use knowzip_indexer::{index_existing_zip, BuildOptions, BuildStats, Stage};
 use knowzip_answer::{ask, AskOptions, Level, Support};
 use knowzip_inference::{E5Embedder, HttpGenerator};
 use knowzip_knowledge::{Catalog, Embedder};
@@ -118,10 +118,15 @@ enum Cmd {
         #[command(subcommand)]
         cmd: ModelsCmd,
     },
-    /// Build a knowledge-enabled ZIP from a folder
+    /// Build a knowledge-enabled ZIP from folders and/or files: `build SRC... -o OUT`
+    /// (`build FOLDER OUT.zip` also works)
     Build {
-        src: PathBuf,
-        out: PathBuf,
+        /// Folders and files to include (several allowed)
+        #[arg(required = true)]
+        src: Vec<PathBuf>,
+        /// The new ZIP
+        #[arg(short, long)]
+        out: Option<PathBuf>,
         /// Also compute embeddings for semantic search (uses the local model)
         #[arg(long)]
         embed: bool,
@@ -129,10 +134,32 @@ enum Cmd {
     /// Add a knowledge layer to an existing ZIP (writes a new file; the original is untouched)
     Index {
         zip: PathBuf,
-        out: PathBuf,
+        /// The new file (not used with --in-place)
+        #[arg(required_unless_present = "in_place", conflicts_with = "in_place")]
+        out: Option<PathBuf>,
         /// Also compute embeddings for semantic search (uses the local model)
         #[arg(long)]
         embed: bool,
+        /// Add the index to the ZIP itself instead of writing a copy. This CHANGES the file
+        /// (the original entries stay byte for byte; a journal lets a failed update be undone).
+        #[arg(long)]
+        in_place: bool,
+    },
+    /// Finish or undo an in-place update that was interrupted (power loss, crash)
+    Recover { zip: PathBuf },
+    /// Estimate the size, time and disk space of building (nothing is written)
+    Estimate {
+        /// Folders, files, or one existing ZIP
+        src: Vec<PathBuf>,
+        /// Assume embeddings will be computed
+        #[arg(long)]
+        embed: bool,
+        /// Estimate adding the index to the ZIP in place instead of writing a new file
+        #[arg(long)]
+        in_place: bool,
+        /// Where the result would be written (for the free-space check)
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
     /// Ask a question; the answer is generated locally and cited
     Ask {
@@ -214,6 +241,12 @@ fn report(out: &std::path::Path, stats: &BuildStats) {
     }
     for s in &stats.dropped_symlinks {
         println!("  symlink not carried over: {s}");
+    }
+    for s in &stats.skipped {
+        println!("  left out: {} ({})", s.path, s.reason);
+    }
+    for (wanted, used) in &stats.renamed {
+        println!("  renamed to avoid a clash: {wanted} -> {used}");
     }
 }
 
@@ -349,17 +382,58 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             println!("{}", serde_json::to_string_pretty(&hw)?);
         }
         Cmd::Models { dir, cmd } => models_cmd(dir, cmd)?,
-        Cmd::Build { src, out, embed } => {
+        Cmd::Build { mut src, out, embed } => {
+            let out = match out {
+                Some(o) => o,
+                // older form: `knowzip build FOLDER OUT.zip`
+                None if src.len() == 2 && !src[1].exists() => src.pop().expect("two paths"),
+                None => return Err("say where to save the result: knowzip build SRC... -o OUT.zip".into()),
+            };
             let emb = embed.then(|| load_embedder(&cli.model_dir)).transpose()?;
             let e = emb.as_ref().map(|e| e as &dyn Embedder);
-            let stats = run_build(|opts, reg, cancel, prog| build_knowzip(&src, &out, opts, reg, e, cancel, prog))?;
+            let stats = run_build(|opts, reg, cancel, prog| knowzip_indexer::build_from_selection(&src, &out, opts, reg, e, cancel, prog))?;
             report(&out, &stats);
         }
-        Cmd::Index { zip, out, embed } => {
+        Cmd::Estimate { src, embed, in_place, out } => {
+            use knowzip_indexer as ix;
+            let is_zip = src.len() == 1 && src[0].is_file() && src[0].extension().is_some_and(|e| e.eq_ignore_ascii_case("zip"));
+            let files = if is_zip { ix::scan_zip(&src[0])? } else { ix::scan_paths(&src)? };
+            let mode = if in_place { ix::WriteMode::InPlace } else { ix::WriteMode::NewFile };
+            let est = ix::estimate(&files, &ix::EstimateInputs { mode, embeddings: embed, raw_copy: is_zip, ..Default::default() });
+            let r = |x: ix::Range| format!("{} to {}", ix::human_bytes(x.low), ix::human_bytes(x.high));
+            println!("{} files, {} in total ({} with searchable text)", est.files, ix::human_bytes(est.source_bytes), est.searchable_files);
+            println!("Passages:        {} to {}", est.passages.low, est.passages.high);
+            println!("Index added:     {}", r(est.index_bytes));
+            println!("Finished file:   {}", r(est.output_bytes));
+            println!("Time:            {} ({} without embeddings)", ix::human_duration(est.seconds_total), ix::human_duration(est.seconds_index));
+            println!("Space required:  {}", ix::human_bytes(est.required_bytes));
+            let target = out.or_else(|| src.first().cloned()).unwrap_or_default();
+            match ix::free_space(&target) {
+                Some(free) => println!("Free space:      {} ({})", ix::human_bytes(free), if free >= est.required_bytes { "enough" } else { "NOT ENOUGH" }),
+                None => println!("Free space:      unknown"),
+            }
+        }
+        Cmd::Index { zip, out, embed, in_place } => {
             let emb = embed.then(|| load_embedder(&cli.model_dir)).transpose()?;
             let e = emb.as_ref().map(|e| e as &dyn Embedder);
-            let stats = run_build(|opts, reg, cancel, prog| index_existing_zip(&zip, &out, opts, reg, e, cancel, prog))?;
-            report(&out, &stats);
+            if in_place {
+                eprintln!("Updating {} in place (the original entries are not rewritten; a journal allows undoing a failed update).", zip.display());
+                let stats = run_build(|opts, reg, cancel, prog| knowzip_indexer::index_in_place(&zip, opts, reg, e, cancel, prog))?;
+                report(&zip, &stats);
+            } else {
+                let out = out.expect("clap requires out unless --in-place");
+                let stats = run_build(|opts, reg, cancel, prog| index_existing_zip(&zip, &out, opts, reg, e, cancel, prog))?;
+                report(&out, &stats);
+            }
+        }
+        Cmd::Recover { zip } => {
+            use knowzip_archive::Recovery::*;
+            println!("{}", match knowzip_indexer::recover_in_place(&zip)? {
+                NothingToDo => "No interrupted update found; nothing to do.",
+                AlreadyOriginal => "The file was never changed; the leftover journal was removed.",
+                Completed => "The update had finished and verifies; it was kept and the journal removed.",
+                RolledBack => "The interrupted update was undone; the file is exactly as it was before.",
+            });
         }
         Cmd::Ask { zip, question, model, gguf, backend, endpoint, openai_compatible, retrieval_only, force_llm } => {
             let status = verify(&zip, Depth::Quick, &limits)?;

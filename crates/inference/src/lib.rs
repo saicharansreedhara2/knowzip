@@ -8,7 +8,7 @@ mod http_gen;
 #[cfg(feature = "llama")]
 mod llama;
 
-pub use e5::{E5Embedder, E5Error};
+pub use e5::{E5Embedder, E5Error, E5Options};
 pub use http_gen::{strip_think, HttpGenerator, Protocol};
 
 #[cfg(feature = "llama")]

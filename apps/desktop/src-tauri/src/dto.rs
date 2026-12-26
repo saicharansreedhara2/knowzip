@@ -208,3 +208,72 @@ pub struct CacheDto {
     pub partial_files: usize,
     pub recent_archives: usize,
 }
+
+/// Pre-build estimate, already formatted for display.
+#[derive(Debug, Clone, Serialize)]
+pub struct EstimateDto {
+    pub files: usize,
+    pub searchable_files: usize,
+    pub source_text: String,
+    pub index_text: String,
+    pub output_text: String,
+    pub time_text: String,
+    pub time_keyword_text: String,
+    pub required_text: String,
+    pub free_text: Option<String>,
+    pub enough_space: bool,
+    pub in_place: bool,
+    pub notes: Vec<String>,
+}
+
+/// What is in memory and how the computer is powered.
+#[derive(Debug, Clone, Serialize)]
+pub struct ResourcesDto {
+    pub embedding_loaded: bool,
+    pub generation_loaded: bool,
+    pub power_source: String,
+    pub battery_percent: Option<u8>,
+    pub low_power_mode: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PlannedFileDto {
+    pub path: String,
+    pub size: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TopLevelDto {
+    /// A file name, or a folder name ending in `/`.
+    pub name: String,
+    pub files: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RenamedDto {
+    pub from: String,
+    pub to: String,
+}
+
+/// The exact layout a new ZIP will have, shown for confirmation before building.
+#[derive(Debug, Clone, Serialize)]
+pub struct SelectionPlanDto {
+    pub total_files: usize,
+    pub total_size: String,
+    pub top_level: Vec<TopLevelDto>,
+    pub files: Vec<PlannedFileDto>,
+    pub files_hidden: usize,
+    pub skipped: Vec<UnsupportedDto>,
+    pub skipped_total: usize,
+    pub renamed: Vec<RenamedDto>,
+    pub duplicates_ignored: usize,
+}
+
+/// State of the optional Finder right-click item.
+#[derive(Debug, Clone, Serialize)]
+pub struct FinderActionDto {
+    /// Only macOS has Finder Quick Actions.
+    pub supported: bool,
+    pub installed: bool,
+    pub menu_title: String,
+}

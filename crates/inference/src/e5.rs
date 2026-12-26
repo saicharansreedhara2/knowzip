@@ -1,6 +1,9 @@
-use std::{path::Path, sync::Mutex};
+use std::{
+    path::Path,
+    sync::{Mutex, OnceLock},
+};
 
-use knowzip_knowledge::{sha256_hex, EmbedError, Embedder, EmbeddingInfo};
+use knowzip_knowledge::{EmbedError, Embedder, EmbeddingInfo};
 use ort::{session::Session, value::Tensor};
 use tokenizers::{PaddingParams, Tokenizer, TruncationParams};
 
@@ -20,7 +23,6 @@ const MAX_TOKENS: usize = 512;
 ///
 /// Expects a directory with `model.onnx`, `tokenizer.json`, `config.json`.
 pub struct E5Embedder {
-    _env: ort::environment::Environment,
     session: Mutex<Session>,
     tokenizer: Tokenizer,
     info: EmbeddingInfo,
@@ -28,8 +30,48 @@ pub struct E5Embedder {
     batch_size: usize,
 }
 
+/// ONNX Runtime allows one environment per process, and a model that is freed
+/// (idle unloading) must be loadable again, so the environment outlives every
+/// embedder. Telemetry is off: inference stays fully local.
+fn environment() -> Result<&'static ort::environment::Environment, E5Error> {
+    static ENV: OnceLock<Result<ort::environment::Environment, String>> = OnceLock::new();
+    ENV.get_or_init(|| ort::environment::init().with_name("knowzip").with_telemetry(false).build().map_err(|e| e.to_string()))
+        .as_ref()
+        .map_err(|e| E5Error::Load(e.clone()))
+}
+
+/// SHA-256 of a file, streamed (the model is over 100 MB; do not hold it in memory to hash it).
+fn sha256_file(path: &Path) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path)?;
+    let mut h = <sha2::Sha256 as sha2::Digest>::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        sha2::Digest::update(&mut h, &buf[..n]);
+    }
+    Ok(hex::encode(sha2::Digest::finalize(h)))
+}
+
+/// How the embedding model uses the CPU.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct E5Options {
+    /// Worker threads; `None` lets ONNX Runtime choose (about one per core).
+    pub threads: Option<usize>,
+    /// Let idle worker threads spin-wait between operators. Off by default: measured,
+    /// it was slower and used about 5x the CPU time (heat, battery) while waiting.
+    pub spin_wait: bool,
+}
+
 impl E5Embedder {
     pub fn load(dir: &Path) -> Result<Self, E5Error> {
+        Self::load_with(dir, E5Options::default())
+    }
+
+    pub fn load_with(dir: &Path, opts: E5Options) -> Result<Self, E5Error> {
         let need = |n: &str| {
             let p = dir.join(n);
             p.is_file().then_some(p).ok_or_else(|| E5Error::MissingFile(n.to_string()))
@@ -43,16 +85,15 @@ impl E5Embedder {
         .ok_or_else(|| E5Error::Load("config.json has no hidden_size".into()))? as u32;
 
         // The model file's hash identifies exactly which weights made the vectors.
-        let digest = sha256_hex(&std::fs::read(&model).map_err(|e| E5Error::Load(e.to_string()))?);
-        // Telemetry off: inference stays fully local.
-        let env = ort::environment::init()
-            .with_name("knowzip")
-            .with_telemetry(false)
-            .build()
-            .map_err(|e| E5Error::Load(e.to_string()))?;
-        let session = Session::builder(&env)
-            .and_then(|mut b| b.commit_from_file(&model))
-            .map_err(|e| E5Error::Load(e.to_string()))?;
+        let digest = sha256_file(&model).map_err(|e| E5Error::Load(e.to_string()))?;
+        let env = environment()?;
+        let load_err = |e: &dyn std::fmt::Display| E5Error::Load(e.to_string());
+        let mut builder = Session::builder(env).map_err(|e| load_err(&e))?;
+        if let Some(n) = opts.threads {
+            builder = builder.with_intra_threads(n.max(1)).map_err(|e| load_err(&e))?;
+        }
+        builder = builder.with_intra_op_spinning(opts.spin_wait).map_err(|e| load_err(&e))?;
+        let session = builder.commit_from_file(&model).map_err(|e| load_err(&e))?;
         let wants_token_type_ids = session.inputs().iter().any(|i| i.name() == "token_type_ids");
 
         let mut tokenizer = Tokenizer::from_file(tok).map_err(|e| E5Error::Load(e.to_string()))?;
@@ -62,7 +103,6 @@ impl E5Embedder {
         tokenizer.with_padding(Some(PaddingParams::default()));
 
         Ok(Self {
-            _env: env,
             session: Mutex::new(session),
             tokenizer,
             info: EmbeddingInfo {

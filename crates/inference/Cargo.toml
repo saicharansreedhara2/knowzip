@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+hex = "0.4.3"
+sha2 = "0.11.3"
 knowzip-knowledge = { version = "0.1.0", path = "../knowledge" }
 llama-cpp-2 = { version = "=0.1.161", optional = true }
 ort = "2.0.0-rc.15"

@@ -15,7 +15,6 @@ use knowzip_knowledge::{
 };
 use knowzip_verifier::{Depth, Status};
 use sha2::{Digest, Sha256};
-use walkdir::WalkDir;
 
 use crate::{chunk_text, extract_mentions, extract_relations, paragraph_texts, summarize, ChunkConfig};
 
@@ -37,6 +36,12 @@ pub enum Error {
     Empty(PathBuf),
     #[error("{0} already exists")]
     OutputExists(PathBuf),
+    #[error("not enough free disk space for {path}: about {needed} needed, {available} available", needed = crate::human_bytes(*.needed), available = crate::human_bytes(*.available), path = .path.display())]
+    InsufficientSpace { path: PathBuf, needed: u64, available: u64 },
+    #[error("this ZIP already has a KnowZIP index; update it into a new file instead of in place")]
+    AlreadyIndexed,
+    #[error("the update failed and the file could not be restored automatically ({0}); run `knowzip recover` on it")]
+    RollbackFailed(String),
     #[error("built archive failed verification: {0}")]
     SelfCheck(String),
 }
@@ -57,11 +62,18 @@ pub struct BuildOptions {
     pub max_chunks_per_file: usize,
     /// Passages in the whole archive (bounds index size and embedding time).
     pub max_chunks_total: usize,
+    /// Refuse to start when the output disk is known not to have room (see `estimate`).
+    pub check_free_space: bool,
+    /// When adding to an existing ZIP, copy the original entries as stored (no
+    /// recompression; timestamps and permissions are kept). Turn off to rewrite them.
+    pub preserve_entries: bool,
+    /// Measured embedding speed, passages per second, used only for the space and time estimate.
+    pub embed_per_sec: f64,
 }
 
 impl Default for BuildOptions {
     fn default() -> Self {
-        Self { compression: Compression::Deflate, chunking: ChunkConfig::default(), max_index_file_size: 64 << 20, paragraph_vectors: false, max_chunks_per_file: 20_000, max_chunks_total: 500_000 }
+        Self { compression: Compression::Deflate, chunking: ChunkConfig::default(), max_index_file_size: 64 << 20, paragraph_vectors: false, max_chunks_per_file: 20_000, max_chunks_total: 500_000, check_free_space: true, preserve_entries: true, embed_per_sec: crate::DEFAULT_EMBED_PER_SEC }
     }
 }
 
@@ -94,6 +106,10 @@ pub struct BuildStats {
     pub unsupported: Vec<UnsupportedFile>,
     /// Symlink entries in a source ZIP. They cannot be carried over.
     pub dropped_symlinks: Vec<String>,
+    /// Chosen items that were left out of a new ZIP (links, clutter, unreadable files) and why.
+    pub skipped: Vec<UnsupportedFile>,
+    /// Names changed to avoid overwriting another file: `(wanted, used)`.
+    pub renamed: Vec<(String, String)>,
     pub archive_bytes: u64,
 }
 
@@ -111,13 +127,36 @@ impl Read for HashingReader<'_> {
     }
 }
 
+/// The files of the `.knowzip/` directory, ready to be written.
+pub(crate) struct Layer {
+    pub manifest: Vec<u8>,
+    pub catalog: Vec<u8>,
+    pub integrity: Vec<u8>,
+    pub vectors: Option<Vec<u8>>,
+}
+
+impl Layer {
+    /// `(path relative to .knowzip/, bytes)`, vectors first, integrity last.
+    pub fn entries(&self) -> Vec<(&'static str, &[u8])> {
+        let mut v = Vec::new();
+        if let Some(x) = &self.vectors {
+            v.push(("vectors/embeddings.bin", x.as_slice()));
+        }
+        v.push(("manifest.json", self.manifest.as_slice()));
+        v.push(("catalog.sqlite", self.catalog.as_slice()));
+        v.push(("integrity.json", self.integrity.as_slice()));
+        v
+    }
+}
+
 /// Accumulates files into a catalog and a standard ZIP, then writes the
 /// `.knowzip/` layer and verifies the result.
 struct Writer<'a> {
     opts: &'a BuildOptions,
     registry: &'a Registry,
     embedder: Option<&'a dyn Embedder>,
-    builder: ArchiveBuilder,
+    /// None when the layer is being added to an existing file in place.
+    builder: Option<ArchiveBuilder>,
     catalog: Catalog,
     tmp: tempfile::NamedTempFile,
     hashes: BTreeMap<String, String>,
@@ -128,12 +167,12 @@ struct Writer<'a> {
 
 impl<'a> Writer<'a> {
     fn new(
-        out: &Path,
+        out: Option<&Path>,
         opts: &'a BuildOptions,
         registry: &'a Registry,
         embedder: Option<&'a dyn Embedder>,
     ) -> Result<Self, Error> {
-        if out.exists() {
+        if let Some(out) = out.filter(|o| o.exists()) {
             return Err(Error::OutputExists(out.to_path_buf()));
         }
         let tmp = tempfile::NamedTempFile::new()?;
@@ -143,7 +182,7 @@ impl<'a> Writer<'a> {
             opts,
             registry,
             embedder,
-            builder: ArchiveBuilder::create(out, opts.compression)?,
+            builder: out.map(|o| ArchiveBuilder::create(o, opts.compression)).transpose()?,
             catalog,
             tmp,
             hashes: BTreeMap::new(),
@@ -153,7 +192,9 @@ impl<'a> Writer<'a> {
         })
     }
 
-    fn add(&mut self, rel: &str, size: u64, reader: &mut dyn Read) -> Result<(), Error> {
+    /// `store`: write the content into the new archive. Pass false when it will be
+    /// copied separately without recompression.
+    fn add(&mut self, rel: &str, size: u64, reader: &mut dyn Read, store: bool) -> Result<(), Error> {
         self.stats.files += 1;
         self.total_size += size;
         let (sha, outcome) = if size <= self.opts.max_index_file_size {
@@ -163,11 +204,17 @@ impl<'a> Writer<'a> {
             if bytes.len() as u64 > size {
                 return Err(std::io::Error::other(format!("{rel} is larger than its declared size")).into());
             }
-            self.builder.add_bytes(rel, &bytes)?;
+            if let (true, Some(b)) = (store, self.builder.as_mut()) {
+                b.add_bytes(rel, &bytes)?;
+            }
             (sha256_hex(&bytes), self.registry.extract(rel, &bytes))
         } else {
             let mut h = HashingReader { inner: reader, hasher: Sha256::new() };
-            self.builder.add_reader(rel, &mut h)?;
+            if let (true, Some(b)) = (store, self.builder.as_mut()) {
+                b.add_reader(rel, &mut h)?;
+            } else {
+                std::io::copy(&mut h, &mut std::io::sink())?;
+            }
             let reason = format!("larger than index limit of {} bytes", self.opts.max_index_file_size);
             (hex::encode(h.hasher.finalize()), Outcome::Unsupported(reason))
         };
@@ -312,6 +359,21 @@ impl<'a> Writer<'a> {
         cancel: &AtomicBool,
         on_progress: &mut dyn FnMut(Progress),
     ) -> Result<BuildStats, Error> {
+        let layer = self.build_layer(cancel, on_progress)?;
+        let mut builder = self.builder.take().expect("new-file build has a builder");
+        for (name, bytes) in layer.entries() {
+            builder.add_knowzip_bytes(name, bytes)?;
+        }
+        builder.finish()?;
+        Ok(self.stats)
+    }
+
+    /// Finish the catalog, embed, and produce the `.knowzip/` files (nothing is written yet).
+    fn build_layer(
+        &mut self,
+        cancel: &AtomicBool,
+        on_progress: &mut dyn FnMut(Progress),
+    ) -> Result<Layer, Error> {
         self.stats.entities = self.catalog.entity_count()?;
         self.catalog.finish()?;
         let vectors = match self.embedder {
@@ -358,13 +420,8 @@ impl<'a> Writer<'a> {
         };
         if let Some(v) = &vectors {
             integrity.files.insert(VECTORS_PATH.to_string(), sha256_hex(v));
-            self.builder.add_knowzip_bytes("vectors/embeddings.bin", v)?;
         }
-        self.builder.add_knowzip_bytes("manifest.json", &manifest_bytes)?;
-        self.builder.add_knowzip_bytes("catalog.sqlite", &catalog_bytes)?;
-        self.builder.add_knowzip_bytes("integrity.json", &integrity.to_vec())?;
-        self.builder.finish()?;
-        Ok(self.stats)
+        Ok(Layer { manifest: manifest_bytes, catalog: catalog_bytes, integrity: integrity.to_vec(), vectors })
     }
 }
 
@@ -380,6 +437,22 @@ fn self_check(out: &Path, stats: &mut BuildStats) -> Result<(), Error> {
     Ok(())
 }
 
+/// Stop early, before anything is written, when the output disk cannot hold the result.
+fn preflight(
+    files: &[crate::SourceFile],
+    out: &Path,
+    opts: &BuildOptions,
+    embedding: bool,
+    raw_copy: bool,
+) -> Result<(), Error> {
+    if !opts.check_free_space {
+        return Ok(());
+    }
+    let inputs = crate::EstimateInputs { embeddings: embedding, embed_per_sec: opts.embed_per_sec, raw_copy, ..Default::default() };
+    let est = crate::estimate(files, &inputs);
+    crate::check_space(&est, out).map_err(|(needed, available)| Error::InsufficientSpace { path: out.to_path_buf(), needed, available })
+}
+
 /// Build a standard ZIP of folder `src` containing a `.knowzip/` knowledge
 /// layer. Original files are stored byte-for-byte; extraction problems never
 /// block archiving, they are reported in `BuildStats::unsupported`.
@@ -392,39 +465,51 @@ pub fn build_knowzip(
     cancel: &AtomicBool,
     on_progress: &mut dyn FnMut(Progress),
 ) -> Result<BuildStats, Error> {
+    build_from_selection(&[src.to_path_buf()], out, opts, registry, embedder, cancel, on_progress)
+}
+
+/// Build a ZIP from any mix of files and folders (see `plan_selection` for how
+/// names are chosen). Nothing chosen is modified.
+pub fn build_from_selection(
+    sources: &[PathBuf],
+    out: &Path,
+    opts: &BuildOptions,
+    registry: &Registry,
+    embedder: Option<&dyn Embedder>,
+    cancel: &AtomicBool,
+    on_progress: &mut dyn FnMut(Progress),
+) -> Result<BuildStats, Error> {
     on_progress(Progress { stage: Stage::Discovery, done: 0, total: 0, current: None });
-    let mut files = Vec::new();
-    for e in WalkDir::new(src).sort_by_file_name().min_depth(1) {
-        let e = e.map_err(|e| std::io::Error::other(e.to_string()))?;
-        if e.file_type().is_file() && !e.path_is_symlink() {
-            let rel = e.path().strip_prefix(src).expect("child of src").to_string_lossy().replace('\\', "/");
-            files.push((rel, e.into_path()));
-        }
-    }
-    if files.is_empty() {
-        return Err(Error::Empty(src.to_path_buf()));
-    }
-    let total = files.len();
-    let mut w = Writer::new(out, opts, registry, embedder)?;
-    for (n, (rel, path)) in files.iter().enumerate() {
+    let plan = crate::plan_selection(sources, Some(out)).map_err(|e| match e {
+        crate::PlanError::Io(io) => Error::Io(io),
+        crate::PlanError::NoFiles | crate::PlanError::Nothing => Error::Empty(sources.first().cloned().unwrap_or_default()),
+        other => Error::Io(std::io::Error::other(other.to_string())),
+    })?;
+    let total = plan.files.len();
+    let sizes: Vec<crate::SourceFile> = plan.files.iter().map(|f| crate::SourceFile { name: f.rel.clone(), size: f.size, compressed: None }).collect();
+    preflight(&sizes, out, opts, embedder.is_some(), false)?;
+    let mut w = Writer::new(Some(out), opts, registry, embedder)?;
+    for (n, f) in plan.files.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
-        on_progress(Progress { stage: Stage::Indexing, done: n, total, current: Some(rel.clone()) });
-        let mut f = File::open(path)?;
-        let size = f.metadata()?.len();
-        w.add(rel, size, &mut f)?;
+        on_progress(Progress { stage: Stage::Indexing, done: n, total, current: Some(f.rel.clone()) });
+        let mut file = File::open(&f.path)?;
+        let size = file.metadata()?.len();
+        w.add(&f.rel, size, &mut file, true)?;
     }
     on_progress(Progress { stage: Stage::Packaging, done: total, total, current: None });
     let mut stats = w.finish(cancel, on_progress)?;
+    stats.skipped = plan.skipped.iter().map(|s| UnsupportedFile { path: s.path.to_string_lossy().into_owned(), reason: s.reason.clone() }).collect();
+    stats.renamed = plan.renamed.clone();
     on_progress(Progress { stage: Stage::Verifying, done: total, total, current: None });
     self_check(out, &mut stats)?;
     Ok(stats)
 }
 
 /// Journey 3: add a knowledge layer to an existing ZIP, writing a new archive
-/// to `out`. File contents are preserved exactly (they are re-compressed, and
-/// timestamps/permissions are not carried over). Any existing `.knowzip/`
+/// to `out`. File contents are preserved exactly (entries are copied as stored, so
+/// timestamps and permissions are kept too). Any existing `.knowzip/`
 /// layer in the source is replaced. The source file is never modified.
 pub fn index_existing_zip(
     src: &Path,
@@ -442,7 +527,9 @@ pub fn index_existing_zip(
     if total == 0 {
         return Err(Error::Empty(src.to_path_buf()));
     }
-    let mut w = Writer::new(out, opts, registry, embedder)?;
+    preflight(&crate::scan_zip(src)?, out, opts, embedder.is_some(), opts.preserve_entries)?;
+    let raw = opts.preserve_entries;
+    let mut w = Writer::new(Some(out), opts, registry, embedder)?;
     let mut done = 0usize;
     let dropped = knowzip_archive::for_each_file(src, &limits, |n| !is_knowzip_path(n), |name, size, reader| {
         if cancel.load(Ordering::Relaxed) {
@@ -450,7 +537,7 @@ pub fn index_existing_zip(
         }
         on_progress(Progress { stage: Stage::Indexing, done, total, current: Some(name.to_string()) });
         done += 1;
-        w.add(name, size, reader).map_err(|e| match e {
+        w.add(name, size, reader, !raw).map_err(|e| match e {
             Error::Archive(a) => a,
             other => std::io::Error::other(other.to_string()).into(),
         })
@@ -460,9 +547,117 @@ pub fn index_existing_zip(
         other => other.into(),
     })?;
     on_progress(Progress { stage: Stage::Packaging, done: total, total, current: None });
+    if raw {
+        // Every entry was just read to the end (CRC checked) and hashed; the
+        // full verification below re-checks the copy against those hashes.
+        w.builder.as_mut().expect("new-file build").copy_originals_from(src)?;
+    }
     let mut stats = w.finish(cancel, on_progress)?;
     stats.dropped_symlinks = dropped;
     on_progress(Progress { stage: Stage::Verifying, done: total, total, current: None });
     self_check(out, &mut stats)?;
     Ok(stats)
+}
+
+/// Add a knowledge layer to an existing ZIP **in the same file**, using
+/// almost no extra disk space. Opt-in, because it modifies the original.
+///
+/// The slow part (reading and indexing every file) happens first and never
+/// touches the file. Only then is the file changed, in a short, journaled step
+/// (see `knowzip_archive::InPlaceUpdate`): the result is fully verified and, if
+/// anything is wrong, or the process dies, the original bytes are restored.
+/// A ZIP that already has an index is refused (use `index_existing_zip`).
+pub fn index_in_place(
+    zip: &Path,
+    opts: &BuildOptions,
+    registry: &Registry,
+    embedder: Option<&dyn Embedder>,
+    cancel: &AtomicBool,
+    on_progress: &mut dyn FnMut(Progress),
+) -> Result<BuildStats, Error> {
+    use knowzip_archive::InPlaceUpdate;
+
+    on_progress(Progress { stage: Stage::Discovery, done: 0, total: 0, current: None });
+    let limits = Limits::default();
+    let info = knowzip_archive::inspect(zip, &limits)?;
+    if info.has_knowzip {
+        return Err(Error::AlreadyIndexed);
+    }
+    if info.file_count == 0 {
+        return Err(Error::Empty(zip.to_path_buf()));
+    }
+    if opts.check_free_space {
+        let inputs = crate::EstimateInputs {
+            mode: crate::WriteMode::InPlace,
+            embeddings: embedder.is_some(),
+            embed_per_sec: opts.embed_per_sec,
+            raw_copy: true,
+            ..Default::default()
+        };
+        let est = crate::estimate(&crate::scan_zip(zip)?, &inputs);
+        crate::check_space(&est, zip).map_err(|(needed, available)| Error::InsufficientSpace { path: zip.to_path_buf(), needed, available })?;
+    }
+
+    // Phase 1: read-only. Everything the layer needs is computed here.
+    let total = info.file_count;
+    let mut w = Writer::new(None, opts, registry, embedder)?;
+    let mut done = 0usize;
+    knowzip_archive::for_each_file(zip, &limits, |n| !is_knowzip_path(n), |name, size, reader| {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(std::io::Error::other("cancelled").into());
+        }
+        on_progress(Progress { stage: Stage::Indexing, done, total, current: Some(name.to_string()) });
+        done += 1;
+        w.add(name, size, reader, false).map_err(|e| match e {
+            Error::Archive(a) => a,
+            other => std::io::Error::other(other.to_string()).into(),
+        })
+    })
+    .map_err(|e| match e {
+        knowzip_archive::Error::Io(io) if io.to_string() == "cancelled" => Error::Cancelled,
+        other => other.into(),
+    })?;
+    let layer = w.build_layer(cancel, on_progress)?;
+    let mut stats = std::mem::take(&mut w.stats);
+    if cancel.load(Ordering::Relaxed) {
+        return Err(Error::Cancelled);
+    }
+
+    // Phase 2: the short, journaled write. From here on the file is restored on any failure.
+    on_progress(Progress { stage: Stage::Packaging, done: total, total, current: None });
+    let mut update = InPlaceUpdate::begin(zip)?;
+    let written = update.append_layer(&layer.entries());
+    let outcome = written.map_err(Error::from).and_then(|()| {
+        if update.originals_intact()? {
+            Ok(())
+        } else {
+            Err(Error::SelfCheck("the original entries changed while writing".into()))
+        }
+    });
+    update.unlock();
+    let outcome = outcome.and_then(|()| {
+        on_progress(Progress { stage: Stage::Verifying, done: total, total, current: None });
+        match knowzip_verifier::verify(zip, Depth::Full, &limits)? {
+            Status::Valid(_) => Ok(()),
+            other => Err(Error::SelfCheck(format!("{other:?}"))),
+        }
+    });
+    match outcome {
+        Ok(()) => {
+            update.commit()?;
+            stats.archive_bytes = fs::metadata(zip)?.len();
+            Ok(stats)
+        }
+        Err(e) => {
+            update.rollback().map_err(|r| Error::RollbackFailed(format!("{r}; original error: {e}")))?;
+            Err(e)
+        }
+    }
+}
+
+/// Resolve an interrupted in-place update (see `knowzip_archive::recover`). The
+/// file is kept if it is a complete, verifying update, and otherwise restored to
+/// its original bytes.
+pub fn recover_in_place(zip: &Path) -> Result<knowzip_archive::Recovery, Error> {
+    Ok(knowzip_archive::recover(zip, |p| matches!(knowzip_verifier::verify(p, Depth::Full, &Limits::default()), Ok(Status::Valid(_))))?)
 }

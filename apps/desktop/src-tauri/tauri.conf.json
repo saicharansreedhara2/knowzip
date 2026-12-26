@@ -39,6 +39,27 @@
     "shortDescription": "Ask questions about your ZIP files, privately on your own computer",
     "macOS": {
       "minimumSystemVersion": "12.0"
-    }
+    },
+    "fileAssociations": [
+      {
+        "ext": [
+          "zip"
+        ],
+        "name": "ZIP archive",
+        "mimeType": "application/zip",
+        "role": "Viewer",
+        "rank": "Alternate"
+      },
+      {
+        "ext": [],
+        "contentTypes": [
+          "public.folder",
+          "public.item"
+        ],
+        "name": "Files and folders",
+        "role": "Viewer",
+        "rank": "None"
+      }
+    ]
   }
 }

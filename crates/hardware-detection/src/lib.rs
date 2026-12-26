@@ -4,6 +4,9 @@
 
 #![forbid(unsafe_code)]
 
+mod power;
+pub use power::{detect_power, parse_pmset_lowpower, parse_pmset_ps, read_sysfs, PowerState, Source as PowerSource};
+
 use std::{path::Path, process::Command};
 
 use serde::{Deserialize, Serialize};

@@ -101,6 +101,28 @@ impl ArchiveBuilder {
         Ok(())
     }
 
+    /// Copy the original files of an existing ZIP without decompressing them:
+    /// the stored bytes, timestamps and permissions carry over unchanged.
+    /// Directories, symlinks and anything inside `.knowzip/` are left out, and
+    /// names are normalized (and re-validated) on the way. Returns the number copied.
+    pub fn copy_originals_from(&mut self, src: &Path) -> Result<usize> {
+        let mut zip = zip::ZipArchive::new(std::io::BufReader::new(File::open(src)?))?;
+        let mut copied = 0;
+        for i in 0..zip.len() {
+            let entry = zip.by_index_raw(i)?;
+            let name = normalize_entry_name(&entry.name()?)?;
+            if entry.is_dir() || entry.is_symlink() || is_knowzip_path(&name) {
+                continue;
+            }
+            let (size, _) = (entry.size(), ());
+            self.zip.as_mut().expect("builder not finished").raw_copy_file_rename(entry, &name)?;
+            self.report.files += 1;
+            self.report.bytes += size;
+            copied += 1;
+        }
+        Ok(copied)
+    }
+
     /// Add a metadata entry inside `.knowzip/` (e.g. `manifest.json`).
     pub fn add_knowzip_bytes(&mut self, rel_path: &str, data: &[u8]) -> Result<()> {
         let name = normalize_entry_name(&format!("{KNOWZIP_DIR}/{rel_path}"))?;

@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use knowzip_inference::E5Embedder;
+use knowzip_inference::{E5Embedder, E5Options};
 use knowzip_knowledge::Embedder;
 
 fn model_dir() -> Option<PathBuf> {
@@ -84,4 +84,22 @@ fn missing_model_files_are_reported() {
     let d = std::env::temp_dir().join("knowzip-no-model");
     std::fs::create_dir_all(&d).unwrap();
     assert!(matches!(E5Embedder::load(&d), Err(knowzip_inference::E5Error::MissingFile(_))));
+}
+
+#[test]
+fn the_model_can_be_freed_and_loaded_again_with_other_thread_settings() {
+    // Idle unloading drops the embedder; ONNX Runtime allows only one environment
+    // per process, so a second load used to fail with "only one environment is allowed".
+    let Some(dir) = model_dir() else { return eprintln!("skipped: embedding model not installed") };
+    let texts = ["The quokka lives on Rottnest Island."];
+    let a = {
+        let e = E5Embedder::load_with(&dir, E5Options { threads: Some(1), spin_wait: false }).unwrap();
+        e.embed_passages(&texts).unwrap()
+    }; // dropped here
+    let e2 = E5Embedder::load_with(&dir, E5Options { threads: Some(2), spin_wait: false }).unwrap();
+    let b = e2.embed_passages(&texts).unwrap();
+    let cos: f32 = a[0].iter().zip(&b[0]).map(|(x, y)| x * y).sum();
+    assert!(cos > 0.999, "thread count must not change the vectors (cosine {cos})");
+    let e3 = E5Embedder::load(&dir).unwrap(); // a third, default-configured one alongside
+    assert_eq!(e3.embed_passages(&texts).unwrap()[0].len(), a[0].len());
 }

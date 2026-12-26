@@ -87,3 +87,8 @@ details { margin: 6px 0; } summary { cursor: pointer; color: var(--muted); }
 dialog { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--ink); padding: 18px 20px; max-width: 520px; width: calc(100% - 40px); }
 dialog::backdrop { background: rgba(0,0,0,.45); }
 dialog menu { display: flex; justify-content: flex-end; gap: 8px; padding: 0; margin: 16px 0 0; }
+
+dl.facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 8px 0; }
+dl.facts dt { color: var(--muted); } dl.facts dd { margin: 0; font-weight: 600; }
+details > summary { cursor: pointer; margin: 6px 0; }
+body.dragging::after { content: "Drop to open a ZIP, or to create a new KnowZIP from these files"; position: fixed; inset: 10px; display: flex; align-items: center; justify-content: center; text-align: center; padding: 24px; font-size: 18px; font-weight: 600; color: var(--accent); background: color-mix(in srgb, var(--accent-soft) 88%, transparent); border: 3px dashed var(--accent); border-radius: 16px; z-index: 50; pointer-events: none; }

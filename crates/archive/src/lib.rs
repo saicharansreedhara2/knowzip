@@ -7,6 +7,7 @@
 
 mod error;
 mod extract;
+mod inplace;
 mod inspect;
 mod limits;
 mod path;
@@ -14,6 +15,7 @@ mod write;
 
 pub use error::{Error, Result};
 pub use extract::{entry_digests, extract_all, extract_entry_to, for_each_file, read_entry, read_entry_prefix, ExtractOptions, ExtractReport};
+pub use inplace::{journal_path, recover, InPlaceUpdate, Recovery};
 pub use inspect::{inspect, ArchiveInfo, EntryInfo};
 pub use limits::Limits;
 pub use path::{is_knowzip_path, normalize_entry_name, KNOWZIP_DIR};

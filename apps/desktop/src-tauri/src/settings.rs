@@ -48,6 +48,12 @@ pub struct Settings {
     pub gpu: Gpu,
     /// Build semantic search (embeddings) by default when indexing.
     pub embed_by_default: bool,
+    /// Free the models from memory after this many idle minutes (0 = never).
+    pub unload_after_minutes: u32,
+    /// Index in Efficient mode while on battery power or in the system's low power mode.
+    pub battery_aware: bool,
+    /// Embedding speed measured on this computer (passages per second), used for time estimates.
+    pub embed_per_sec: Option<f64>,
     pub recent: Vec<String>,
 }
 
@@ -64,6 +70,9 @@ impl Default for Settings {
             performance: Performance::Balanced,
             gpu: Gpu::Auto,
             embed_by_default: true,
+            unload_after_minutes: 5,
+            battery_aware: true,
+            embed_per_sec: None,
             recent: Vec::new(),
         }
     }
@@ -76,6 +85,8 @@ impl Settings {
         self.max_sources = self.max_sources.clamp(1, 8);
         self.max_answer_tokens = self.max_answer_tokens.clamp(32, 2000);
         self.recent.truncate(10);
+        self.unload_after_minutes = self.unload_after_minutes.min(720);
+        self.embed_per_sec = self.embed_per_sec.filter(|r| r.is_finite()).map(|r| r.clamp(0.2, 500.0));
         if self.ollama_model.trim().is_empty() {
             self.ollama_model = Settings::default().ollama_model;
         }
@@ -105,6 +116,17 @@ impl Settings {
         self.recent.retain(|r| *r != p);
         self.recent.insert(0, p);
         self.recent.truncate(10);
+    }
+
+    /// Threads for the embedding model in a given mode. Spin-waiting is always
+    /// off: measured, it was both slower and used about 5x the CPU time.
+    pub fn embed_options(mode: Performance) -> knowzip_inference::E5Options {
+        let threads = match mode {
+            Performance::Efficient => Some(1),
+            Performance::Balanced => Some(2),
+            Performance::Maximum => None,
+        };
+        knowzip_inference::E5Options { threads, spin_wait: false }
     }
 
     pub fn threads(&self) -> i32 {

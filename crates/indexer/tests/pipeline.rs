@@ -237,3 +237,135 @@ fn degenerate_text_cannot_produce_giant_chunks_and_big_files_are_capped_and_repo
     assert!(s.unsupported.iter().any(|u| u.path == "big.txt" && u.reason.contains("first 50 passages")), "{:?}", s.unsupported);
     assert!(matches!(verify(&out, Depth::Full, &Limits::default()).unwrap(), Status::Valid(_)));
 }
+
+#[test]
+fn existing_zip_entries_are_copied_as_stored_with_dates_and_permissions() {
+    use std::io::{Read, Write};
+    use zip::{write::SimpleFileOptions, CompressionMethod, DateTime, ZipArchive, ZipWriter};
+
+    let d = tempdir().unwrap();
+    let src = d.path().join("src.zip");
+    let when = DateTime::from_date_and_time(2001, 2, 3, 4, 5, 6).unwrap();
+    {
+        let mut z = ZipWriter::new(fs::File::create(&src).unwrap());
+        let text = "The quokka lives on Rottnest Island. ".repeat(200);
+        let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated).last_modified_time(when).unix_permissions(0o750);
+        z.start_file("docs/a.txt", deflated).unwrap();
+        z.write_all(text.as_bytes()).unwrap();
+        let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored).last_modified_time(when).unix_permissions(0o640);
+        z.start_file("raw.bin", stored).unwrap();
+        z.write_all(&[7u8; 3000]).unwrap();
+        z.add_directory("empty/", SimpleFileOptions::default()).unwrap();
+        z.finish().unwrap();
+    }
+    let l = Limits::default();
+    let raw_entry = |p: &std::path::Path, name: &str| {
+        let mut z = ZipArchive::new(fs::File::open(p).unwrap()).unwrap();
+        let mut e = z.get_raw_by_raw_name(name.as_bytes()).unwrap();
+        let (m, t, mode, size, c) = (e.compression(), e.last_modified(), e.unix_mode(), e.size(), e.compressed_size());
+        let mut bytes = Vec::new();
+        e.read_to_end(&mut bytes).unwrap();
+        (format!("{m:?}"), t, mode, size, c, bytes)
+    };
+
+    let kept = d.path().join("kept.zip");
+    let opts = BuildOptions::default();
+    let s = index_existing_zip(&src, &kept, &opts, &Registry::default(), None, &AtomicBool::new(false), &mut |_| {}).unwrap();
+    assert_eq!((s.files, s.indexed_files), (2, 1));
+    assert!(matches!(verify(&kept, Depth::Full, &l).unwrap(), Status::Valid(_)));
+    for name in ["docs/a.txt", "raw.bin"] {
+        assert_eq!(raw_entry(&src, name), raw_entry(&kept, name), "{name}: stored bytes, date and permissions must be identical");
+    }
+    assert_eq!(raw_entry(&kept, "raw.bin").2, Some(0o100640));
+    let names: Vec<String> = ZipArchive::new(fs::File::open(&kept).unwrap()).unwrap().file_names().map(|n| n.unwrap().into_owned()).collect();
+    assert!(!names.iter().any(|n| n.starts_with("empty")), "directory entries are not carried over: {names:?}");
+    let cat = Catalog::open_from_archive(&kept, &l).unwrap();
+    assert!(!knowzip_retrieval::fts_search(&cat, "Rottnest", 3).unwrap().is_empty());
+
+    // The old behaviour is still available: entries are rewritten and still verify.
+    let rewritten = d.path().join("rewritten.zip");
+    let opts = BuildOptions { preserve_entries: false, ..BuildOptions::default() };
+    index_existing_zip(&src, &rewritten, &opts, &Registry::default(), None, &AtomicBool::new(false), &mut |_| {}).unwrap();
+    assert!(matches!(verify(&rewritten, Depth::Full, &l).unwrap(), Status::Valid(_)));
+    assert_eq!(knowzip_archive::read_entry(&rewritten, "raw.bin", &l).unwrap(), vec![7u8; 3000]);
+}
+
+#[test]
+fn in_place_indexing_adds_only_the_layer_and_is_fully_verified() {
+    use knowzip_archive::{journal_path, ArchiveBuilder, Compression};
+    let d = tempdir().unwrap();
+    let z = d.path().join("plain.zip");
+    let mut b = ArchiveBuilder::create(&z, Compression::Deflate).unwrap();
+    b.add_bytes("notes/a.txt", b"The quokka lives on Rottnest Island").unwrap();
+    let mut x = 7u32;
+    let noise: Vec<u8> = (0..50_000).map(|_| { x = x.wrapping_mul(1664525).wrapping_add(1013904223); (x >> 24) as u8 }).collect();
+    b.add_bytes("blob.bin", &noise).unwrap();
+    b.finish().unwrap();
+    let before = fs::read(&z).unwrap();
+    let l = Limits::default();
+
+    let s = index_in_place(&z, &BuildOptions::default(), &Registry::default(), None, &AtomicBool::new(false), &mut |_| {}).unwrap();
+    assert_eq!((s.files, s.indexed_files), (2, 1));
+    assert!(!journal_path(&z).exists());
+    let after = fs::read(&z).unwrap();
+    assert!(after.len() > before.len());
+    let same = before.iter().zip(&after).take_while(|(a, b)| a == b).count();
+    assert!(same > 50_000, "the original entries must stay where they were ({same})");
+    assert!(matches!(verify(&z, Depth::Full, &l).unwrap(), Status::Valid(_)));
+    assert_eq!(knowzip_archive::read_entry(&z, "blob.bin", &l).unwrap(), noise);
+    let cat = Catalog::open_from_archive(&z, &l).unwrap();
+    assert_eq!(knowzip_retrieval::fts_search(&cat, "Rottnest", 3).unwrap().len(), 1);
+
+    // A ZIP that already has an index is refused and left exactly as it was.
+    let indexed = fs::read(&z).unwrap();
+    assert!(matches!(
+        index_in_place(&z, &BuildOptions::default(), &Registry::default(), None, &AtomicBool::new(false), &mut |_| {}),
+        Err(Error::AlreadyIndexed)
+    ));
+    assert_eq!(fs::read(&z).unwrap(), indexed);
+    assert!(!journal_path(&z).exists());
+}
+
+#[test]
+fn cancelling_an_in_place_run_never_touches_the_file() {
+    use knowzip_archive::{journal_path, ArchiveBuilder, Compression};
+    let d = tempdir().unwrap();
+    let z = d.path().join("plain.zip");
+    let mut b = ArchiveBuilder::create(&z, Compression::Deflate).unwrap();
+    for i in 0..5 {
+        b.add_bytes(&format!("f{i}.txt"), format!("file number {i} about quokkas").as_bytes()).unwrap();
+    }
+    b.finish().unwrap();
+    let before = fs::read(&z).unwrap();
+    let cancel = AtomicBool::new(false);
+    let r = index_in_place(&z, &BuildOptions::default(), &Registry::default(), None, &cancel, &mut |p| {
+        if p.stage == Stage::Indexing && p.done == 2 {
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    });
+    assert!(matches!(r, Err(Error::Cancelled)));
+    assert_eq!(fs::read(&z).unwrap(), before);
+    assert!(!journal_path(&z).exists());
+}
+
+#[test]
+fn zips_with_symlink_entries_can_be_updated_in_place_and_still_verify() {
+    use std::io::Write;
+    use zip::{write::SimpleFileOptions, ZipWriter};
+    let d = tempdir().unwrap();
+    let z = d.path().join("links.zip");
+    {
+        let mut w = ZipWriter::new(fs::File::create(&z).unwrap());
+        w.start_file("real.txt", SimpleFileOptions::default()).unwrap();
+        w.write_all(b"The quokka lives on Rottnest Island").unwrap();
+        w.add_symlink("link.txt", "real.txt", SimpleFileOptions::default()).unwrap();
+        w.finish().unwrap();
+    }
+    let before = fs::read(&z).unwrap();
+    let r = index_in_place(&z, &BuildOptions::default(), &Registry::default(), None, &AtomicBool::new(false), &mut |_| {});
+    match r {
+        Ok(_) => assert!(matches!(verify(&z, Depth::Full, &Limits::default()).unwrap(), Status::Valid(_))),
+        Err(_) => assert_eq!(fs::read(&z).unwrap(), before, "a failed update must leave the original bytes"),
+    }
+    assert!(!knowzip_archive::journal_path(&z).exists());
+}

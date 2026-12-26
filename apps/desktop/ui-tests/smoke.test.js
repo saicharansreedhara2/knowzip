@@ -106,19 +106,31 @@ test('content search highlights matches with <mark> built from text', async () =
   assert.deepEqual(ui.called('search')[0][1], { query: 'days', mode: 'hybrid' });
 });
 
-test('an unindexed archive offers to build one and shows progress', async () => {
+const EST = (over = {}) => ({ files: 2, searchable_files: 2, source_text: '9 KB', index_text: '40 KB to 90 KB', output_text: '60 KB to 120 KB', time_text: 'under a minute', time_keyword_text: 'under a minute', required_text: '70 MB', free_text: '20.0 GB', enough_space: true, in_place: false, notes: [], ...over });
+const PLAN = (over = {}) => ({ total_files: 4, total_size: '12.0 KB', top_level: [{ name: 'Reports/', files: 3 }, { name: 'loose.txt', files: 1 }], files: [{ path: 'Reports/q1.txt', size: '2 KB' }, { path: EVIL, size: '1 KB' }], files_hidden: 2, skipped: [{ path: '/x/Reports/link.txt', reason: 'symbolic link (not followed)' }], skipped_total: 1, renamed: [{ from: 'a.txt', to: 'a (2).txt' }], duplicates_ignored: 1, ...over });
+
+test('an unindexed archive offers a new ZIP by default, shows the estimate, and builds with progress', async () => {
   let resolveBuild;
   const ui = await boot({
-    pick_zip: '/x/plain.zip', open_archive: archive('none'), pick_save: '/x/plain.knowzip.zip',
+    pick_zip: '/x/plain.zip', open_archive: archive('none'), pick_save: '/x/plain.knowzip.zip', estimate_build: EST(),
     build_index: () => new Promise((r) => { resolveBuild = () => r(archive('ready')); }),
   });
   await ui.click(ui.byText('button', 'Open a ZIP'));
   assert.match(ui.$('#screen-archive').textContent, /no search index yet/);
-  assert.match(ui.$('#screen-archive').textContent, /never changed/);
+  assert.doesNotMatch(ui.$('#screen-archive').textContent, /null/, 'no stray "null" text');
   await ui.click(ui.byText('button', 'Build search index'));
-  assert.ok(ui.$('#confirm').open, 'asks how to index');
+  assert.equal(ui.$('#nav [aria-current="page"]'), null, 'the build panel is not a nav item');
+  assert.ok(ui.$('#mode-new').checked, 'saving a new ZIP is the default');
   assert.ok(ui.$('#embed-cb').checked, 'search by meaning is on by default when the model is installed');
-  await ui.click(ui.byText('#confirm button', 'Build index'));
+  assert.match(ui.$('#estimate').textContent, /40 KB to 90 KB/);
+  assert.match(ui.$('#estimate').textContent, /20\.0 GB free/);
+  assert.equal(ui.$('#go').disabled, true, 'cannot build before choosing where to save');
+  await ui.click(ui.$('#pick-target'));
+  assert.equal(ui.$('#target-path').textContent, '/x/plain.knowzip.zip');
+  assert.equal(ui.$('#go').disabled, false);
+  const est = ui.called('estimate_build').at(-1)[1];
+  assert.deepEqual([est.sources, est.embed, est.inPlace, est.target], [['/Users/me/docs.zip'], true, false, '/x/plain.knowzip.zip']);
+  await ui.click(ui.$('#go'));
   const b = ui.called('build_index')[0][1];
   assert.deepEqual([b.source, b.target, b.embed], ['/Users/me/docs.zip', '/x/plain.knowzip.zip', true]);
   ui.listeners['index-progress']({ payload: { stage: 'indexing', done: 1, total: 4, current: 'a.txt' } });
@@ -130,6 +142,156 @@ test('an unindexed archive offers to build one and shows progress', async () => 
   assert.equal(ui.called('cancel_work').length, 1);
   resolveBuild(); await tick(50);
   assert.match(ui.$('#screen-archive').textContent, /Searchable/);
+});
+
+test('updating a ZIP in place is opt-in, explained, and needs a second confirmation', async () => {
+  let resolveBuild;
+  const ui = await boot({ pick_zip: '/x/plain.zip', open_archive: archive('none'), estimate_build: (a) => EST({ in_place: a.inPlace, required_text: a.inPlace ? '8 MB' : '70 MB' }),
+    build_index_in_place: () => new Promise((r) => { resolveBuild = () => r(archive('ready')); }) });
+  await ui.click(ui.byText('button', 'Open a ZIP'));
+  await ui.click(ui.byText('button', 'Build search index'));
+  assert.match(ui.$('#screen-create').textContent, /Changes the original file/);
+  assert.ok(!ui.$('#mode-inplace').checked && !ui.$('#mode-inplace').disabled);
+  ui.$('#mode-inplace').checked = true; ui.$('#mode-inplace').dispatchEvent(new ui.w.Event('change')); await tick();
+  assert.equal(ui.called('estimate_build').at(-1)[1].inPlace, true);
+  assert.match(ui.$('#estimate').textContent, /8 MB/);
+  assert.equal(ui.$('#pick-target'), null, 'no save-as step when updating in place');
+  assert.equal(ui.$('#go').textContent, 'Update this ZIP');
+  await ui.click(ui.$('#go'));
+  assert.ok(ui.$('#confirm').open, 'asks before changing the original');
+  assert.match(ui.$('#confirm').textContent, /put the file back exactly/);
+  await ui.click(ui.byText('#confirm button', 'Cancel'));
+  assert.equal(ui.called('build_index_in_place').length, 0);
+  await ui.click(ui.$('#go'));
+  await ui.click(ui.byText('#confirm button', 'Update this ZIP'));
+  assert.deepEqual(ui.called('build_index_in_place')[0][1], { source: '/Users/me/docs.zip', embed: true });
+  resolveBuild(); await tick(50);
+  assert.match(ui.$('#screen-archive').textContent, /Searchable/);
+});
+
+test('in-place is not offered for a ZIP that already has an index problem', async () => {
+  const ui = await boot({ pick_zip: '/x.zip', open_archive: archive('damaged'), estimate_build: EST() });
+  await ui.click(ui.byText('button', 'Open a ZIP'));
+  await ui.click(ui.byText('button', 'Build search index'));
+  assert.ok(ui.$('#mode-inplace').disabled);
+  assert.match(ui.$('#screen-create').textContent, /Not available/);
+});
+
+test('creating from a selection previews the exact layout, renamed files, and left-out items as text', async () => {
+  const ui = await boot({
+    pick_files: ['/a/Reports/q1.txt', '/a/loose.txt'], pick_folders: ['/a/Reports'], plan_selection: PLAN(), estimate_build: EST(),
+    pick_save: '/out/KnowZIP.zip', create_archive: () => archive('ready'),
+  });
+  await ui.click(ui.byText('button', 'Create a KnowZIP'));
+  assert.equal(ui.$('#screen-create').hidden, false);
+  assert.equal(ui.$('#go').disabled, true, 'nothing chosen yet');
+  assert.match(ui.$('#sources').textContent, /Nothing chosen yet/);
+  await ui.click(ui.$('#add-files'));
+  await ui.click(ui.$('#add-folders'));
+  assert.deepEqual(ui.called('plan_selection').at(-1)[1].sources, ['/a/Reports/q1.txt', '/a/loose.txt', '/a/Reports']);
+  assert.match(ui.$('#layout').textContent, /will contain 4 files \(12\.0 KB\)/);
+  assert.match(ui.$('#layout').textContent, /Reports\/ \(3 files\)/);
+  assert.match(ui.$('#layout').textContent, /a \(2\)\.txt/);
+  assert.match(ui.$('#layout').textContent, /and 2 more/);
+  assert.match(ui.$('#layout').textContent, /1 item left out/);
+  assert.match(ui.$('#layout').textContent, /symbolic link/);
+  assert.match(ui.$('#layout').textContent, /chosen more than once/);
+  assert.ok(ui.$('#layout').textContent.includes(EVIL));
+  assert.equal(ui.$$('#screen-create img').length, 0, 'a hostile file name never becomes markup');
+  assert.equal(ui.w.__pwned, undefined);
+  await ui.click(ui.$('#pick-target'));
+  assert.equal(ui.$('#go').disabled, false);
+  await ui.click(ui.$('#go'));
+  assert.deepEqual(ui.called('create_archive')[0][1], { sources: ['/a/Reports/q1.txt', '/a/loose.txt', '/a/Reports'], target: '/out/KnowZIP.zip', embed: true });
+  assert.match(ui.$('#screen-archive').textContent, /Searchable/);
+});
+
+test('a source can be removed, and the build button follows what is valid', async () => {
+  const ui = await boot({ pick_files: ['/a/x.txt', '/a/y.txt'], plan_selection: PLAN(), estimate_build: EST(), pick_save: '/o.zip' });
+  await ui.click(ui.byText('button', 'Create a KnowZIP'));
+  await ui.click(ui.$('#add-files'));
+  assert.equal(ui.$$('#sources li').length, 2);
+  await ui.click(ui.byText('#sources button', 'Remove'));
+  assert.equal(ui.$$('#sources li').length, 1);
+  await ui.click(ui.byText('#screen-create button', 'Clear'));
+  assert.match(ui.$('#sources').textContent, /Nothing chosen yet/);
+  assert.equal(ui.$('#go').disabled, true);
+});
+
+test('not enough disk space blocks the build and says why; battery and size notes are shown', async () => {
+  const notes = ['Because this computer is running on battery, indexing uses one processor core to save battery and keep the fan quiet. It takes longer; plug in for full speed.', 'Not enough free space: about 5.0 GB is needed and 1.0 GB is available where the result will be saved.'];
+  const ui = await boot({ pick_files: ['/a/big.txt'], plan_selection: PLAN(), pick_save: '/o.zip', estimate_build: EST({ enough_space: false, free_text: '1.0 GB', required_text: '5.0 GB', notes }) });
+  await ui.click(ui.byText('button', 'Create a KnowZIP'));
+  await ui.click(ui.$('#add-files'));
+  await ui.click(ui.$('#pick-target'));
+  assert.equal(ui.$('#go').disabled, true);
+  assert.match(ui.$('#estimate').textContent, /running on battery/);
+  assert.match(ui.$('#estimate').textContent, /Not enough free space/);
+  assert.match(ui.$('#build-actions').textContent, /not enough free disk space/);
+  assert.ok(ui.$$('#estimate .banner.bad').length === 1 && ui.$$('#estimate .banner.warn').length === 1);
+});
+
+test('dropping a ZIP opens it; dropping files starts a new ZIP; dropping onto the build screen adds to it', async () => {
+  const ui = await boot({ open_archive: archive('none'), plan_selection: PLAN(), estimate_build: EST(), take_pending_open: [] });
+  ui.listeners['tauri://drag-enter']({ payload: {} });
+  assert.ok(ui.w.document.body.classList.contains('dragging'));
+  ui.listeners['tauri://drag-leave']({ payload: {} });
+  assert.ok(!ui.w.document.body.classList.contains('dragging'));
+  ui.listeners['tauri://drag-drop']({ payload: { paths: ['/Users/me/docs.zip'] } }); await tick(50);
+  assert.deepEqual(ui.called('open_archive')[0][1], { path: '/Users/me/docs.zip' });
+  assert.equal(ui.$('#nav [aria-current="page"]').dataset.screen, 'archive');
+  ui.listeners['tauri://drag-drop']({ payload: { paths: ['/d/a.txt', '/d/Folder'] } }); await tick(50);
+  assert.equal(ui.$('#screen-create').hidden, false);
+  assert.deepEqual(ui.called('plan_selection').at(-1)[1].sources, ['/d/a.txt', '/d/Folder']);
+  ui.listeners['tauri://drag-drop']({ payload: { paths: ['/d/b.txt', '/d/a.txt'] } }); await tick(50);
+  assert.deepEqual(ui.called('plan_selection').at(-1)[1].sources, ['/d/a.txt', '/d/Folder', '/d/b.txt'], 'added once, in order');
+});
+
+test('files opened by the system (Open With, Dock, command line) are picked up at launch and later', async () => {
+  let queue = ['/launch/one.zip'];
+  const ui = await boot({ open_archive: archive('ready'), take_pending_open: () => { const q = queue; queue = []; return q; }, plan_selection: PLAN(), estimate_build: EST() });
+  assert.deepEqual(ui.called('open_archive')[0][1], { path: '/launch/one.zip' }, 'the file the app was launched with is opened');
+  queue = ['/later/a.txt', '/later/b.txt'];
+  await ui.listeners['open-paths']({ payload: null }); await tick(50);
+  assert.deepEqual(ui.called('plan_selection').at(-1)[1].sources, ['/later/a.txt', '/later/b.txt']);
+});
+
+test('an interrupted in-place update is offered for recovery before the ZIP opens', async () => {
+  let recovered = false;
+  const ui = await boot({
+    pick_zip: '/x/half.zip', recover_archive: () => { recovered = true; return 'The interrupted update was undone. The file is exactly as it was before.'; },
+    open_archive: () => { if (!recovered) throw '[needs-recovery] An update of this ZIP was interrupted earlier, so the file may be half-written.'; return archive('none'); },
+  });
+  await ui.click(ui.byText('button', 'Open a ZIP'));
+  assert.ok(ui.$('#confirm').open);
+  assert.match(ui.$('#confirm').textContent, /half-written/);
+  assert.doesNotMatch(ui.$('#toast').textContent, /needs-recovery/, 'the marker is not shown to people');
+  await ui.click(ui.byText('#confirm button', 'Recover'));
+  await tick(50);
+  assert.deepEqual(ui.called('recover_archive')[0][1], { path: '/x/half.zip' });
+  assert.match(ui.$('#toast').textContent, /exactly as it was/);
+  assert.match(ui.$('#screen-archive').textContent, /no search index yet/, 'the ZIP opens after recovery');
+});
+
+test('settings expose memory, battery and processor options and can free memory', async () => {
+  let freed = false;
+  const ui = await boot({ resources: () => ({ embedding_loaded: !freed, generation_loaded: false, power_source: 'battery', battery_percent: 42, low_power_mode: false }),
+    unload_models: () => { freed = true; return true; }, get_settings: { ...SETTINGS, battery_aware: true, unload_after_minutes: 5, embed_per_sec: 6.2 }, set_settings: (a) => a.settings });
+  await ui.click(ui.$('#nav [data-screen="settings"]'));
+  await tick(50);
+  assert.match(ui.$('#resources').textContent, /search by meaning/);
+  assert.match(ui.$('#resources').textContent, /on battery \(42%\)/);
+  assert.equal(ui.$('#s-unload_after_minutes').value, '5');
+  assert.ok(ui.$('#s-battery_aware').checked);
+  await ui.click(ui.$('#free-memory')); await tick(50);
+  assert.equal(ui.called('unload_models').length, 1);
+  assert.match(ui.$('#resources').textContent, /no models/);
+  ui.$('#s-unload_after_minutes').value = '0'; ui.$('#s-battery_aware').checked = false;
+  await ui.click(ui.byText('#screen-settings button', 'Save settings'));
+  const saved = ui.called('set_settings')[0][1].settings;
+  assert.equal(saved.unload_after_minutes, 0);
+  assert.equal(saved.battery_aware, false);
+  assert.equal(saved.embed_per_sec, 6.2, 'the learned speed is not lost when saving');
 });
 
 test('damaged and newer-format indexes are explained, not hidden', async () => {
@@ -285,4 +447,19 @@ test('home guides a new user when no models are installed', async () => {
   const ui = await boot({ models: fresh });
   assert.match(ui.$('#screen-home').textContent, /Needs setup/);
   assert.match(ui.$('#screen-home').textContent, /not installed/);
+});
+
+test('the Finder right-click item is offered only where supported and toggles', async () => {
+  let installed = false;
+  const ui = await boot({ finder_action_status: () => ({ supported: true, installed, menu_title: 'Create KnowZIP' }), finder_action_set: (a) => { installed = a.enabled; return null; }, resources: { embedding_loaded: false, generation_loaded: false, power_source: 'mains', battery_percent: null, low_power_mode: false } });
+  await ui.click(ui.$('#nav [data-screen="settings"]')); await tick(50);
+  assert.match(ui.$('#finder-action').textContent, /Adds "Create KnowZIP"/);
+  await ui.click(ui.$('#finder-toggle')); await tick(50);
+  assert.deepEqual(ui.called('finder_action_set')[0][1], { enabled: true });
+  assert.match(ui.$('#finder-action').textContent, /Installed/);
+  await ui.click(ui.$('#finder-toggle')); await tick(50);
+  assert.deepEqual(ui.called('finder_action_set')[1][1], { enabled: false });
+  const other = await boot({ finder_action_status: () => ({ supported: false, installed: false, menu_title: 'x' }) });
+  await other.click(other.$('#nav [data-screen="settings"]')); await tick(50);
+  assert.equal(other.$('#finder-action').hidden, true);
 });

@@ -116,7 +116,7 @@ fn creating_and_indexing_archives_never_touches_the_original() {
     let d = tempdir().unwrap();
     let c = core_in(d.path());
     let folder = sample_folder(d.path());
-    let made = c.create_archive(&folder, &d.path().join("made.zip"), false, &mut |_| {}, &nocancel()).unwrap();
+    let made = c.create_archive(std::slice::from_ref(&folder), &d.path().join("made.zip"), false, &mut |_| {}, &nocancel()).unwrap();
     assert_eq!((made.knowledge.status.as_str(), made.knowledge.documents, made.file_count), ("ready", 2, 3));
     assert!(made.knowledge.unsupported.iter().any(|u| u.path == "blob.bin"), "unsupported files are reported");
     assert!(!made.knowledge.semantic.in_archive);
@@ -145,7 +145,7 @@ fn creating_and_indexing_archives_never_touches_the_original() {
 fn semantic_indexing_needs_the_embedding_model_and_says_so() {
     let d = tempdir().unwrap();
     let c = core_in(d.path()); // empty model folder
-    let e = c.create_archive(&sample_folder(d.path()), &d.path().join("x.zip"), true, &mut |_| {}, &nocancel()).unwrap_err();
+    let e = c.create_archive(&[sample_folder(d.path())], &d.path().join("x.zip"), true, &mut |_| {}, &nocancel()).unwrap_err();
     assert!(e.contains("not installed") && e.contains("Models"), "{e}");
     assert!(!d.path().join("x.zip").exists());
 }
@@ -154,7 +154,7 @@ fn semantic_indexing_needs_the_embedding_model_and_says_so() {
 fn keyword_search_and_modes() {
     let d = tempdir().unwrap();
     let c = core_in(d.path());
-    c.create_archive(&sample_folder(d.path()), &d.path().join("k.zip"), false, &mut |_| {}, &nocancel()).unwrap();
+    c.create_archive(&[sample_folder(d.path())], &d.path().join("k.zip"), false, &mut |_| {}, &nocancel()).unwrap();
     let pv = c.preview("sub/notes.md").unwrap();
     assert!(pv.summary.as_deref().unwrap().contains("quokka"), "stored summary comes with the preview: {pv:?}");
     assert_eq!(pv.outline, ["Quokkas"]);
@@ -221,7 +221,7 @@ fn asking_streams_verifies_and_reports_evidence() {
     let d = tempdir().unwrap();
     let port = fake_ollama("Full-time staff receive 27 days of annual leave [S1].");
     let c = core_with_model(d.path(), port);
-    c.create_archive(&sample_folder(d.path()), &d.path().join("q.zip"), false, &mut |_| {}, &nocancel()).unwrap();
+    c.create_archive(&[sample_folder(d.path())], &d.path().join("q.zip"), false, &mut |_| {}, &nocancel()).unwrap();
 
     let mut streamed = String::new();
     let mut statuses: Vec<String> = vec![];
@@ -265,7 +265,7 @@ fn asking_streams_verifies_and_reports_evidence() {
 fn without_a_model_the_app_still_returns_passages() {
     let d = tempdir().unwrap();
     let c = core_in(d.path()); // Ollama endpoint points nowhere
-    c.create_archive(&sample_folder(d.path()), &d.path().join("q.zip"), false, &mut |_| {}, &nocancel()).unwrap();
+    c.create_archive(&[sample_folder(d.path())], &d.path().join("q.zip"), false, &mut |_| {}, &nocancel()).unwrap();
     let a = c.ask("How many days of annual leave do full-time staff receive?", None, &mut |_| {}, &mut |_| panic!("no model")).unwrap();
     assert!(!a.used_model && !a.sources.is_empty());
     assert!(c.ask("anything", None, &mut |_| {}, &mut |_| true).is_ok());
@@ -329,4 +329,168 @@ fn cache_listing_and_clearing() {
     let after = c.clear_cache().unwrap();
     assert_eq!((after.partial_files, after.recent_archives), (0, 0));
     assert!(d.path().join("models/some-model/keep.txt").exists(), "only unfinished downloads are removed");
+}
+
+// ------------------------------------------------- memory, estimates, in place
+
+fn installed_model_root() -> Option<PathBuf> {
+    let root = knowzip_model_manager::default_root();
+    let store = knowzip_model_manager::ModelStore::new(&root);
+    let cat = knowzip_model_manager::Catalog::builtin();
+    let e = cat.get(knowzip_desktop::core::EMBEDDING_ID)?;
+    matches!(store.status(e), knowzip_model_manager::Status::Installed | knowzip_model_manager::Status::Present).then_some(root)
+}
+
+#[test]
+fn idle_models_are_unloaded_but_never_during_a_job_or_when_disabled() {
+    use std::time::{Duration, Instant};
+    let Some(root) = installed_model_root() else { return eprintln!("skipped: embedding model not installed") };
+    let d = tempdir().unwrap();
+    let c = Core::new(d.path().join("config"));
+    let mut s = c.settings();
+    s.model_dir = Some(root);
+    s.unload_after_minutes = 2;
+    c.update_settings(s).unwrap();
+    let folder = sample_folder(d.path());
+
+    // while a build runs, the embedder is in use and must refuse to unload
+    let mut checked = false;
+    c.create_archive(std::slice::from_ref(&folder), &d.path().join("a.zip"), true, &mut |p| {
+        if p.stage == "embedding" && !checked {
+            checked = true;
+            assert!(c.loaded_models().0);
+            assert!(!c.unload_models(), "a model in use must not be unloaded");
+            assert!(!c.unload_idle(Instant::now() + Duration::from_secs(3600)));
+        }
+    }, &nocancel()).unwrap();
+    assert!(checked, "the embedding stage was never reported");
+    assert!(c.loaded_models().0, "the model stays loaded after the job for quick follow-up searches");
+
+    // not idle long enough: kept. Idle past the limit: freed.
+    assert!(!c.unload_idle(Instant::now() + Duration::from_secs(60)));
+    assert!(c.loaded_models().0);
+    assert!(c.unload_idle(Instant::now() + Duration::from_secs(121)));
+    assert!(!c.loaded_models().0);
+    assert!(!c.unload_idle(Instant::now() + Duration::from_secs(9999)), "nothing left to free");
+
+    // it reloads transparently when needed again
+    let reopened = c.open_archive(&d.path().join("a.zip")).unwrap();
+    assert!(c.loaded_models().0, "{:?}", reopened.knowledge.semantic);
+
+    // 0 means never
+    let mut s = c.settings();
+    s.unload_after_minutes = 0;
+    c.update_settings(s).unwrap();
+    assert!(!c.unload_idle(Instant::now() + Duration::from_secs(86_400)));
+    assert!(c.loaded_models().0);
+    // manual unload frees it immediately
+    assert!(c.unload_models());
+    assert!(!c.loaded_models().0);
+}
+
+#[test]
+fn performance_modes_map_to_threads_without_spin_waiting() {
+    let e = Settings::embed_options(Performance::Efficient);
+    assert_eq!((e.threads, e.spin_wait), (Some(1), false));
+    assert_eq!(Settings::embed_options(Performance::Balanced).threads, Some(2));
+    let m = Settings::embed_options(Performance::Maximum);
+    assert_eq!((m.threads, m.spin_wait), (None, false));
+    let wild = Settings { unload_after_minutes: 99_999, embed_per_sec: Some(f64::NAN), ..Default::default() }.sanitized();
+    assert_eq!((wild.unload_after_minutes, wild.embed_per_sec), (720, None));
+    assert_eq!(Settings { embed_per_sec: Some(1e9), ..Default::default() }.sanitized().embed_per_sec, Some(500.0));
+}
+
+#[test]
+fn estimates_describe_folders_files_and_zips_and_catch_missing_space() {
+    let d = tempdir().unwrap();
+    let c = core_in(d.path());
+    let folder = sample_folder(d.path());
+    let e = c.estimate(std::slice::from_ref(&folder), false, false, Some(&d.path().join("out.zip"))).unwrap();
+    assert_eq!((e.files, e.searchable_files), (3, 2));
+    assert!(e.enough_space && !e.in_place);
+    assert!(!e.output_text.is_empty() && !e.time_text.is_empty());
+    // one ZIP, in place
+    let z = plain_zip(d.path());
+    let e = c.estimate(std::slice::from_ref(&z), true, true, None).unwrap();
+    assert_eq!(e.files, 3);
+    assert!(e.in_place);
+    // a selection of loose files
+    let e = c.estimate(&[folder.join("policy.txt"), folder.join("sub/notes.md")], false, false, None).unwrap();
+    assert_eq!(e.files, 2);
+    assert!(c.estimate(&[], false, false, None).is_err());
+    assert!(c.estimate(&[d.path().join("missing")], false, false, None).is_err());
+}
+
+#[test]
+fn updating_a_zip_in_place_and_recovering_an_interrupted_update() {
+    let d = tempdir().unwrap();
+    let c = core_in(d.path());
+    let z = plain_zip(d.path());
+    let before = fs::read(&z).unwrap();
+    let a = c.index_archive_in_place(&z, false, &mut |_| {}, &nocancel()).unwrap();
+    assert_eq!(a.knowledge.status, "ready");
+    assert_eq!(a.path, z.to_string_lossy());
+    assert!(fs::read(&z).unwrap().len() > before.len());
+    assert!(!knowzip_archive::journal_path(&z).exists());
+    // a second in-place update is refused and the file is left alone
+    let after = fs::read(&z).unwrap();
+    assert!(c.index_archive_in_place(&z, false, &mut |_| {}, &nocancel()).is_err());
+    assert_eq!(fs::read(&z).unwrap(), after);
+
+    // simulate a crash mid-update on a fresh ZIP
+    let z2 = d.path().join("second.zip");
+    fs::copy(plain_zip(&d.path().join("..").canonicalize().unwrap_or(d.path().to_path_buf())), &z2).ok();
+    let z2 = if z2.exists() { z2 } else { let p = d.path().join("second.zip"); fs::write(&p, &before).unwrap(); p };
+    let original = fs::read(&z2).unwrap();
+    let mut u = knowzip_archive::InPlaceUpdate::begin(&z2).unwrap();
+    u.append_layer(&[("manifest.json", b"{}")]).unwrap();
+    drop(u); // "crash"
+    let err = c.open_archive(&z2).unwrap_err();
+    assert!(err.starts_with("[needs-recovery]"), "{err}");
+    assert!(c.recover_archive(&z2).unwrap().contains("undone"));
+    assert_eq!(fs::read(&z2).unwrap(), original);
+    c.open_archive(&z2).unwrap();
+}
+
+#[test]
+fn resources_report_power_and_loaded_models() {
+    let d = tempdir().unwrap();
+    let c = core_in(d.path());
+    let r = c.resources();
+    assert!(!r.embedding_loaded && !r.generation_loaded);
+    assert!(["mains", "battery", "unknown"].contains(&r.power_source.as_str()));
+    assert!(!c.unload_models());
+}
+
+#[test]
+fn a_selection_of_files_and_folders_is_previewed_and_built_with_that_exact_layout() {
+    let d = tempdir().unwrap();
+    let c = core_in(d.path());
+    let folder = sample_folder(d.path());
+    let loose = d.path().join("loose.txt");
+    fs::write(&loose, "A loose note about quokkas.").unwrap();
+    fs::write(folder.join(".DS_Store"), "junk").unwrap();
+    let out = d.path().join("mix.zip");
+    let sources = [folder.clone(), loose.clone()];
+
+    let plan = c.plan_selection(&sources, Some(&out)).unwrap();
+    assert_eq!(plan.total_files, 4);
+    let tops: Vec<String> = plan.top_level.iter().map(|t| format!("{}:{}", t.name, t.files)).collect();
+    assert_eq!(tops, ["docs/:3", "loose.txt:1"]);
+    assert_eq!(plan.skipped.len(), 1);
+    assert!(plan.skipped[0].reason.contains("clutter"));
+    assert!(plan.files.iter().any(|f| f.path == "docs/sub/notes.md"));
+
+    let e = c.estimate(&sources, false, false, Some(&out)).unwrap();
+    assert_eq!(e.files, plan.total_files, "the estimate and the preview must agree");
+
+    let made = c.create_archive(&sources, &out, false, &mut |_| {}, &nocancel()).unwrap();
+    let names: Vec<&str> = made.entries.iter().map(|e| e.path.as_str()).collect();
+    assert_eq!(names, ["docs/blob.bin", "docs/policy.txt", "docs/sub/notes.md", "loose.txt"]);
+    assert_eq!(made.knowledge.status, "ready");
+    // originals untouched
+    assert_eq!(fs::read_to_string(&loose).unwrap(), "A loose note about quokkas.");
+    assert!(folder.join("policy.txt").exists());
+    // never overwrites an existing result
+    assert!(c.create_archive(&sources, &out, false, &mut |_| {}, &nocancel()).is_err());
 }

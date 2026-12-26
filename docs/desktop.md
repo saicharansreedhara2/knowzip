@@ -45,3 +45,19 @@ Keyboard: Ctrl/Cmd+O open, Ctrl/Cmd+1-5 switch screens, Ctrl/Cmd+K focus the que
 - The Neural Engine is not used. Embeddings run on the CPU through ONNX Runtime.
 - Accessibility was designed in (keyboard, roles, contrast, live regions) but has not been checked with a screen reader.
 - The first answer after launch loads the model (about half a second warm; about 18 seconds the very first time on a Mac while GPU shaders compile). The UI shows "Thinking…" but not yet a dedicated loading message.
+
+
+## Creating a KnowZIP from files and folders
+**Create a KnowZIP from files or folders** (Home) opens one panel: add files and folders with the pickers or by dropping them on the window, see the exact layout the new ZIP will have (names, renames, items left out and why), see the estimate (size, time, disk space), choose whether to include search by meaning, and choose where to save. Layout rules: a single folder keeps its contents at the top level; several items are stored relative to their closest common folder; the same file chosen twice is stored once; name clashes are renamed `name (2).ext`, never overwritten; symbolic links, unreadable files, `.DS_Store`/`Thumbs.db`/`desktop.ini` and the output file itself are skipped and listed. The preview, the estimate and the builder use one planner, so they cannot disagree.
+
+## Adding an index to an existing ZIP
+The default writes a **new ZIP** (entries are copied as stored, so dates and permissions are kept and nothing is recompressed). **Update this ZIP itself** is an explicit option: it adds only the index, needs almost no extra space, and is protected by a journal, full verification and automatic rollback (see `docs/security.md`). It is unavailable for a ZIP that already has an index.
+
+## Getting files into the app
+* Drag a ZIP, files or folders onto the window or the Dock icon. A single ZIP opens; anything else starts the create panel.
+* **Open With** on a `.zip` (KnowZIP is registered as an alternative viewer, never the default).
+* **Settings > Finder right-click menu** (macOS) adds *Create KnowZIP* under Quick Actions for any selection. It is a standard Automator service whose only action is `open -b app.knowzip.desktop "$@"`; remove it from the same place.
+* Command line / second launch: paths are handed to the running window (single-instance).
+
+## Memory and power
+Models are loaded on first use and freed after a configurable idle time (default 5 minutes, never while a job runs); they reload on demand. Indexing and embedding use one core (Efficient), two (Balanced) or all (Maximum); on battery power or in low power mode they drop to one core unless turned off. Spin-waiting in the model runtime is always off. Measurements are in `docs/performance.md`.

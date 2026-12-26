@@ -6,6 +6,8 @@ license.workspace = true
 
 [dependencies]
 hex = "0.4.3"
+knowzip-hardware-detection = { version = "0.1.0", path = "../hardware-detection" }
+serde = { version = "1", features = ["derive"] }
 knowzip-archive = { version = "0.1.0", path = "../archive" }
 knowzip-extractor = { version = "0.1.0", path = "../extractor" }
 knowzip-knowledge = { version = "0.1.0", path = "../knowledge" }
@@ -22,3 +24,4 @@ knowzip-inference = { path = "../inference" }
 knowzip-knowledge = { path = "../knowledge" }
 knowzip-retrieval = { path = "../retrieval" }
 serde_json = "1.0.157"
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }

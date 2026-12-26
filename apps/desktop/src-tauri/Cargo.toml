@@ -43,3 +43,6 @@ thiserror = "2.0.24"
 serde_json = "1.0.157"
 tempfile = "3.27.0"
 zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-single-instance = "2.5.5"

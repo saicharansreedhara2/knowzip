@@ -4,14 +4,18 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{atomic::AtomicBool, Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
+    time::{Duration, Instant},
 };
 
 use knowzip_answer::{ask as ask_question, AskOptions, Level, Support};
 use knowzip_archive::{inspect, read_entry, read_entry_prefix, Limits};
 use knowzip_extractor::Registry;
 use knowzip_hardware_detection as hwd;
-use knowzip_indexer::{build_knowzip, index_existing_zip, BuildOptions, Progress, Stage};
+use knowzip_indexer::{build_from_selection, index_existing_zip, BuildOptions, Progress, Stage};
 use knowzip_inference::{E5Embedder, HttpGenerator};
 use knowzip_knowledge::{Catalog, Embedder, Generator, Manifest, VectorStore, MANIFEST_PATH, VECTORS_PATH};
 use knowzip_model_manager as mm;
@@ -19,10 +23,35 @@ use knowzip_retrieval::{fts_search, hybrid_search_weighted, route, Hit, VectorSe
 use knowzip_verifier::{verify, Depth, Status};
 
 use crate::dto::*;
-use crate::settings::{Backend, Gpu, Settings};
+use crate::settings::{Backend, Gpu, Performance, Settings};
 
 /// The embedding model every semantic archive needs (catalogue id).
 pub const EMBEDDING_ID: &str = "multilingual-e5-small-int8";
+
+/// Watches embedding progress events to measure real speed.
+#[derive(Default)]
+struct RateTracker {
+    started: Option<Instant>,
+    done: usize,
+    last: Option<Instant>,
+}
+
+impl RateTracker {
+    fn see(&mut self, p: &Progress) {
+        if p.stage == Stage::Embedding {
+            let now = Instant::now();
+            self.started.get_or_insert(now);
+            self.done = p.done;
+            self.last = Some(now);
+        }
+    }
+
+    /// Passages per second, only when enough ran to be meaningful.
+    fn rate(&self) -> Option<f64> {
+        let secs = self.last?.duration_since(self.started?).as_secs_f64();
+        (secs >= 5.0 && self.done >= 20).then_some(self.done as f64 / secs)
+    }
+}
 
 pub type CoreResult<T> = Result<T, String>;
 
@@ -42,8 +71,22 @@ pub struct Core {
     dir: PathBuf,
     settings: Mutex<Settings>,
     session: Mutex<Option<Arc<Session>>>,
-    embedder: Mutex<Option<Arc<E5Embedder>>>,
+    /// The loaded embedding model and the performance mode it was loaded for.
+    embedder: Mutex<Option<(Performance, Arc<E5Embedder>)>>,
     native: Mutex<Option<(PathBuf, Arc<dyn Generator>)>>,
+    /// When a model was last used, and how many jobs are running right now.
+    last_used: Mutex<Instant>,
+    busy: AtomicUsize,
+}
+
+/// Marks a long job as running so its models are not unloaded under it.
+pub struct JobGuard<'a>(&'a Core);
+
+impl Drop for JobGuard<'_> {
+    fn drop(&mut self) {
+        self.0.busy.fetch_sub(1, Ordering::SeqCst);
+        self.0.touch();
+    }
 }
 
 fn level_key(l: Level) -> &'static str {
@@ -84,7 +127,15 @@ fn cap(s: &str, n: usize) -> String {
 impl Core {
     pub fn new(config_dir: PathBuf) -> Self {
         let settings = Settings::load(&config_dir);
-        Self { dir: config_dir, settings: Mutex::new(settings), session: Mutex::new(None), embedder: Mutex::new(None), native: Mutex::new(None) }
+        Self {
+            dir: config_dir,
+            settings: Mutex::new(settings),
+            session: Mutex::new(None),
+            embedder: Mutex::new(None),
+            native: Mutex::new(None),
+            last_used: Mutex::new(Instant::now()),
+            busy: AtomicUsize::new(0),
+        }
     }
 
     // ---------------------------------------------------------- settings
@@ -96,6 +147,7 @@ impl Core {
     pub fn update_settings(&self, new: Settings) -> CoreResult<Settings> {
         let new = new.sanitized();
         let old_dir = self.model_root();
+        let old_perf = self.settings().performance;
         *self.settings.lock().unwrap() = new.clone();
         new.save(&self.dir).map_err(err)?;
         if self.model_root() != old_dir {
@@ -103,7 +155,100 @@ impl Core {
             *self.embedder.lock().unwrap() = None;
             *self.native.lock().unwrap() = None;
         }
+        if new.performance != old_perf {
+            *self.embedder.lock().unwrap() = None; // reloads with the new thread count when next needed
+        }
         Ok(new)
+    }
+
+    // ------------------------------------------------------ memory use
+
+    pub fn touch(&self) {
+        *self.last_used.lock().unwrap() = Instant::now();
+    }
+
+    fn job(&self) -> JobGuard<'_> {
+        self.busy.fetch_add(1, Ordering::SeqCst);
+        self.touch();
+        JobGuard(self)
+    }
+
+    /// Free the models if nothing has used them for the configured time and no
+    /// job is running. Returns true when memory was released. `now` is a
+    /// parameter so this can be tested without waiting.
+    pub fn unload_idle(&self, now: Instant) -> bool {
+        let minutes = self.settings().unload_after_minutes;
+        if minutes == 0 || self.busy.load(Ordering::SeqCst) > 0 {
+            return false;
+        }
+        let idle = now.saturating_duration_since(*self.last_used.lock().unwrap());
+        idle >= Duration::from_secs(u64::from(minutes) * 60) && self.unload_models()
+    }
+
+    /// Free the models now (unless a job is using them). True if anything was loaded.
+    pub fn unload_models(&self) -> bool {
+        if self.busy.load(Ordering::SeqCst) > 0 {
+            return false;
+        }
+        let a = self.embedder.lock().unwrap().take().is_some();
+        let b = self.native.lock().unwrap().take().is_some();
+        a || b
+    }
+
+    pub fn resources(&self) -> ResourcesDto {
+        let (embedding_loaded, generation_loaded) = self.loaded_models();
+        let p = hwd::detect_power();
+        ResourcesDto {
+            embedding_loaded,
+            generation_loaded,
+            power_source: match p.source {
+                hwd::PowerSource::Mains => "mains",
+                hwd::PowerSource::Battery => "battery",
+                hwd::PowerSource::Unknown => "unknown",
+            }
+            .into(),
+            battery_percent: p.percent,
+            low_power_mode: p.low_power_mode,
+        }
+    }
+
+    /// Which models are in memory: `(embedding, generation)`.
+    pub fn loaded_models(&self) -> (bool, bool) {
+        (self.embedder.lock().unwrap().is_some(), self.native.lock().unwrap().is_some())
+    }
+
+    /// Check for idle models every half minute until the `Core` is dropped.
+    pub fn spawn_idle_sweeper(core: &Arc<Core>) {
+        let weak = Arc::downgrade(core);
+        std::thread::Builder::new()
+            .name("knowzip-idle-sweeper".into())
+            .spawn(move || loop {
+                std::thread::sleep(Duration::from_secs(30));
+                match weak.upgrade() {
+                    Some(c) => {
+                        c.unload_idle(Instant::now());
+                    }
+                    None => break,
+                }
+            })
+            .ok();
+    }
+
+    /// The performance mode to use for indexing now: the user's choice, or
+    /// Efficient on battery power or in low power mode (when allowed).
+    pub fn effective_performance(&self) -> (Performance, Option<String>) {
+        let s = self.settings();
+        if s.battery_aware && s.performance != Performance::Efficient {
+            let p = hwd::detect_power();
+            if p.conserve() {
+                let why = if p.low_power_mode { "this computer is in low power mode" } else { "this computer is running on battery" };
+                return (
+                    Performance::Efficient,
+                    Some(format!("Because {why}, indexing uses one processor core to save battery and keep the fan quiet. It takes longer; plug in for full speed.")),
+                );
+            }
+        }
+        (s.performance, None)
     }
 
     pub fn model_root(&self) -> PathBuf {
@@ -118,6 +263,9 @@ impl Core {
 
     pub fn open_archive(&self, path: &Path) -> CoreResult<ArchiveDto> {
         let limits = Limits::default();
+        if knowzip_archive::journal_path(path).exists() {
+            return Err("[needs-recovery] An update of this ZIP was interrupted earlier, so the file may be half-written. Choose Recover to put it right.".into());
+        }
         let info = inspect(path, &limits).map_err(|e| format!("cannot open this ZIP: {e}"))?;
         let mut entries: Vec<EntryDto> =
             info.original_files().map(|e| EntryDto { path: e.name.clone(), size: e.size, compressed: e.compressed_size }).collect();
@@ -154,7 +302,7 @@ impl Core {
                 catalog = Some(Mutex::new(Catalog::open_from_archive(path, &limits).map_err(err)?));
                 if let Some(e) = &m.embedding {
                     knowledge.semantic = SemanticDto { in_archive: true, model: Some(format!("{} ({}d)", e.model, e.dimensions)), available: false, note: None };
-                    match self.ensure_embedder() {
+                    match self.query_embedder() {
                         Ok(emb) if e.is_compatible_with(&emb.info()) => {
                             let bytes = read_entry(path, VECTORS_PATH, &limits.with_max_entry_size(knowzip_knowledge::MAX_VECTOR_BYTES)).map_err(err)?;
                             vectors = Some(Arc::new(VectorStore::from_bytes(&bytes).map_err(err)?));
@@ -219,8 +367,9 @@ impl Core {
     fn with_search<T>(&self, f: impl FnOnce(&Catalog, Option<&VectorSearcher<'_>>) -> CoreResult<T>) -> CoreResult<T> {
         let s = self.session()?;
         let cat = s.catalog.as_ref().ok_or("this ZIP has no search index yet; build one first")?.lock().unwrap();
-        match (&s.vectors, self.embedder.lock().unwrap().clone()) {
+        match (&s.vectors, self.embedder.lock().unwrap().clone().map(|(_, e)| e)) {
             (Some(store), Some(emb)) => {
+                self.touch();
                 let searcher = VectorSearcher::with_store(store.clone(), &*emb);
                 f(&cat, Some(&searcher))
             }
@@ -243,9 +392,22 @@ impl Core {
 
     // --------------------------------------------------------------- Q&A
 
-    fn ensure_embedder(&self) -> Result<Arc<E5Embedder>, String> {
-        if let Some(e) = self.embedder.lock().unwrap().clone() {
+    /// The cached embedder if one is loaded (whatever mode it was loaded for), else load one.
+    fn query_embedder(&self) -> Result<Arc<E5Embedder>, String> {
+        if let Some((_, e)) = self.embedder.lock().unwrap().clone() {
+            self.touch();
             return Ok(e);
+        }
+        self.ensure_embedder(self.settings().performance)
+    }
+
+    /// An embedder loaded for exactly `mode` (reloaded if it was loaded for another).
+    fn ensure_embedder(&self, mode: Performance) -> Result<Arc<E5Embedder>, String> {
+        if let Some((m, e)) = self.embedder.lock().unwrap().clone() {
+            if m == mode {
+                self.touch();
+                return Ok(e);
+            }
         }
         let store = self.store();
         let catalog = mm::Catalog::builtin();
@@ -253,8 +415,9 @@ impl Core {
         if !matches!(store.status(entry), mm::Status::Installed | mm::Status::Present) {
             return Err("the embedding model is not installed (open Models and install \"multilingual-e5-small\").".into());
         }
-        let e = Arc::new(E5Embedder::load(&store.model_dir(EMBEDDING_ID)).map_err(err)?);
-        *self.embedder.lock().unwrap() = Some(e.clone());
+        let e = Arc::new(E5Embedder::load_with(&store.model_dir(EMBEDDING_ID), Settings::embed_options(mode)).map_err(err)?);
+        *self.embedder.lock().unwrap() = Some((mode, e.clone()));
+        self.touch();
         Ok(e)
     }
 
@@ -290,6 +453,7 @@ impl Core {
         let mut cache = self.native.lock().unwrap();
         if let Some((p, g)) = cache.as_ref() {
             if *p == path {
+                self.touch();
                 return Ok(Some(g.clone()));
             }
         }
@@ -301,6 +465,7 @@ impl Core {
         };
         let g: Arc<dyn Generator> = Arc::new(knowzip_inference::LlamaGenerator::load(&path, opts).map_err(err)?);
         *cache = Some((path, g.clone()));
+        self.touch();
         Ok(Some(g))
     }
 
@@ -315,6 +480,7 @@ impl Core {
         if q.is_empty() {
             return Err("type a question first".into());
         }
+        let _job = self.job();
         let s = self.settings();
         on_status("Looking through the files…");
         let gen = self.generator(on_status)?;
@@ -384,8 +550,26 @@ impl Core {
 
     // ---------------------------------------------------------- indexing
 
+    /// The embedder for a build, in the effective (battery-aware) performance mode.
     fn build_embedder(&self, embed: bool) -> CoreResult<Option<Arc<E5Embedder>>> {
-        if embed { self.ensure_embedder().map(Some) } else { Ok(None) }
+        if !embed {
+            return Ok(None);
+        }
+        let (mode, _) = self.effective_performance();
+        self.ensure_embedder(mode).map(Some)
+    }
+
+    fn build_options(&self) -> BuildOptions {
+        BuildOptions { embed_per_sec: self.settings().embed_per_sec.unwrap_or(knowzip_indexer::DEFAULT_EMBED_PER_SEC), ..Default::default() }
+    }
+
+    /// Remember how fast embedding really ran, so the next estimate is better.
+    fn learn_rate(&self, t: &RateTracker) {
+        let Some(rate) = t.rate() else { return };
+        let mut s = self.settings.lock().unwrap();
+        let blended = s.embed_per_sec.map_or(rate, |old| 0.5 * old + 0.5 * rate);
+        s.embed_per_sec = Some(blended);
+        let _ = s.clone().sanitized().save(&self.dir);
     }
 
     fn progress_dto(p: &Progress) -> ProgressDto {
@@ -404,22 +588,136 @@ impl Core {
         }
     }
 
+    /// Run a build with progress reporting, speed learning and the models protected from unloading.
+    fn run_build<T>(
+        &self,
+        on_progress: &mut dyn FnMut(ProgressDto),
+        f: impl FnOnce(&mut dyn FnMut(Progress)) -> Result<T, knowzip_indexer::Error>,
+    ) -> CoreResult<T> {
+        let mut tracker = RateTracker::default();
+        let out = f(&mut |p| {
+            tracker.see(&p);
+            on_progress(Self::progress_dto(&p));
+        })
+        .map_err(err);
+        if out.is_ok() {
+            self.learn_rate(&tracker);
+        }
+        out
+    }
+
+    /// Size, time and disk-space estimate for building from `sources` (a folder, files, or one ZIP).
+    pub fn estimate(&self, sources: &[PathBuf], embed: bool, in_place: bool, out: Option<&Path>) -> CoreResult<EstimateDto> {
+        use knowzip_indexer as ix;
+        if sources.is_empty() {
+            return Err("choose at least one file or folder".into());
+        }
+        let is_zip = sources.len() == 1 && sources[0].is_file() && sources[0].extension().is_some_and(|e| e.eq_ignore_ascii_case("zip"));
+        let files = if is_zip { ix::scan_zip(&sources[0]).map_err(err)? } else { ix::scan_paths(sources).map_err(err)? };
+        if files.is_empty() {
+            return Err("there are no files to include".into());
+        }
+        let (_, power_note) = self.effective_performance();
+        let s = self.settings();
+        let mut rate = s.embed_per_sec.unwrap_or(ix::DEFAULT_EMBED_PER_SEC);
+        if power_note.is_some() {
+            rate *= 0.8; // one core instead of the chosen mode
+        }
+        let mode = if in_place { ix::WriteMode::InPlace } else { ix::WriteMode::NewFile };
+        let est = ix::estimate(&files, &ix::EstimateInputs { mode, embeddings: embed, embed_per_sec: rate, raw_copy: is_zip, ..Default::default() });
+        let target = out.map(Path::to_path_buf).unwrap_or_else(|| sources[0].clone());
+        let free = ix::free_space(&target);
+        let mut notes = Vec::new();
+        notes.extend(power_note);
+        if let (Some(f), true) = (free, free.is_some_and(|f| f < est.required_bytes)) {
+            notes.push(format!("Not enough free space: about {} is needed and {} is available where the result will be saved.", ix::human_bytes(est.required_bytes), ix::human_bytes(f)));
+        }
+        if embed && est.passages.high > 20_000 {
+            notes.push("Search by meaning takes much longer than keyword search on a collection this large. You can turn it off and still search by keyword.".into());
+        }
+        let range = |r: ix::Range| format!("{} to {}", ix::human_bytes(r.low), ix::human_bytes(r.high));
+        Ok(EstimateDto {
+            files: est.files,
+            searchable_files: est.searchable_files,
+            source_text: ix::human_bytes(est.source_bytes),
+            index_text: range(est.index_bytes),
+            output_text: range(est.output_bytes),
+            time_text: ix::human_duration(est.seconds_total),
+            time_keyword_text: ix::human_duration(est.seconds_index),
+            required_text: ix::human_bytes(est.required_bytes),
+            free_text: free.map(ix::human_bytes),
+            enough_space: free.is_none_or(|f| f >= est.required_bytes),
+            in_place,
+            notes,
+        })
+    }
+
     /// Add a knowledge layer to an existing ZIP. The original file is never
     /// touched: a new archive is written to `out`.
     pub fn index_archive(&self, src: &Path, out: &Path, embed: bool, on_progress: &mut dyn FnMut(ProgressDto), cancel: &AtomicBool) -> CoreResult<ArchiveDto> {
         if out == src {
-            return Err("choose a different file name: KnowZIP never overwrites your original ZIP".into());
+            return Err("KnowZIP never overwrites your original ZIP by accident: choose a different file name, or use \"update this ZIP itself\" if you mean to change it".into());
         }
+        let _job = self.job();
         let emb = self.build_embedder(embed)?;
         let e = emb.as_ref().map(|e| e.as_ref() as &dyn Embedder);
-        index_existing_zip(src, out, &BuildOptions::default(), &Registry::default(), e, cancel, &mut |p| on_progress(Self::progress_dto(&p))).map_err(err)?;
+        let opts = self.build_options();
+        self.run_build(on_progress, |p| index_existing_zip(src, out, &opts, &Registry::default(), e, cancel, p))?;
         self.open_archive(out)
     }
 
-    pub fn create_archive(&self, folder: &Path, out: &Path, embed: bool, on_progress: &mut dyn FnMut(ProgressDto), cancel: &AtomicBool) -> CoreResult<ArchiveDto> {
+    /// Add the index to the ZIP itself (opt-in; it changes the file, journaled and undone on failure).
+    pub fn index_archive_in_place(&self, src: &Path, embed: bool, on_progress: &mut dyn FnMut(ProgressDto), cancel: &AtomicBool) -> CoreResult<ArchiveDto> {
+        let _job = self.job();
+        self.close_archive();
         let emb = self.build_embedder(embed)?;
         let e = emb.as_ref().map(|e| e.as_ref() as &dyn Embedder);
-        build_knowzip(folder, out, &BuildOptions::default(), &Registry::default(), e, cancel, &mut |p| on_progress(Self::progress_dto(&p))).map_err(err)?;
+        let opts = self.build_options();
+        self.run_build(on_progress, |p| knowzip_indexer::index_in_place(src, &opts, &Registry::default(), e, cancel, p))?;
+        self.open_archive(src)
+    }
+
+    /// Finish or undo an in-place update that was interrupted.
+    pub fn recover_archive(&self, path: &Path) -> CoreResult<String> {
+        use knowzip_archive::Recovery::*;
+        Ok(match knowzip_indexer::recover_in_place(path).map_err(err)? {
+            NothingToDo => "There was nothing to recover.",
+            AlreadyOriginal => "The file had not been changed. It is fine.",
+            Completed => "The update had finished and checks out. The file is fine.",
+            RolledBack => "The interrupted update was undone. The file is exactly as it was before.",
+        }
+        .into())
+    }
+
+    /// What a new ZIP made from these files and folders would contain (nothing is written).
+    pub fn plan_selection(&self, sources: &[PathBuf], out: Option<&Path>) -> CoreResult<SelectionPlanDto> {
+        let plan = knowzip_indexer::plan_selection(sources, out).map_err(err)?;
+        let mut groups: std::collections::BTreeMap<String, usize> = Default::default();
+        for f in &plan.files {
+            let top = f.rel.split('/').next().unwrap_or(&f.rel);
+            let key = if f.rel.contains('/') { format!("{top}/") } else { top.to_string() };
+            *groups.entry(key).or_default() += 1;
+        }
+        const SHOW: usize = 300;
+        Ok(SelectionPlanDto {
+            total_files: plan.files.len(),
+            total_size: knowzip_indexer::human_bytes(plan.total_bytes),
+            top_level: groups.into_iter().map(|(name, files)| TopLevelDto { name, files }).collect(),
+            files: plan.files.iter().take(SHOW).map(|f| PlannedFileDto { path: f.rel.clone(), size: knowzip_indexer::human_bytes(f.size) }).collect(),
+            files_hidden: plan.files.len().saturating_sub(SHOW),
+            skipped: plan.skipped.iter().take(100).map(|s| UnsupportedDto { path: s.path.to_string_lossy().into_owned(), reason: s.reason.clone() }).collect(),
+            skipped_total: plan.skipped.len(),
+            renamed: plan.renamed.iter().map(|(from, to)| RenamedDto { from: from.clone(), to: to.clone() }).collect(),
+            duplicates_ignored: plan.duplicates_ignored,
+        })
+    }
+
+    pub fn create_archive(&self, sources: &[PathBuf], out: &Path, embed: bool, on_progress: &mut dyn FnMut(ProgressDto), cancel: &AtomicBool) -> CoreResult<ArchiveDto> {
+        let _job = self.job();
+        let emb = self.build_embedder(embed)?;
+        let e = emb.as_ref().map(|e| e.as_ref() as &dyn Embedder);
+        let opts = self.build_options();
+        self.run_build(on_progress, |p| build_from_selection(sources, out, &opts, &Registry::default(), e, cancel, p))?;
         self.open_archive(out)
     }
 

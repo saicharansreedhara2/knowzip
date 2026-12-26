@@ -19,6 +19,37 @@ struct App {
     download_cancel: Arc<AtomicBool>,
 }
 
+/// Files handed to the app by the system (Open With, the Dock icon, the command
+/// line) that the page has not taken yet. A process-wide queue rather than app
+/// state: macOS can deliver the "opened" event before the app has finished starting.
+static PENDING_OPEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn queue_open(paths: Vec<String>) {
+    PENDING_OPEN.lock().unwrap().extend(paths);
+}
+
+/// Paths from command-line arguments: only ones that exist, never options.
+pub(crate) fn existing_paths(args: impl IntoIterator<Item = String>) -> Vec<String> {
+    args.into_iter().filter(|a| !a.starts_with('-') && std::path::Path::new(a).exists()).collect()
+}
+
+fn hand_over(app: &AppHandle, paths: Vec<String>) {
+    if paths.is_empty() {
+        return;
+    }
+    queue_open(paths);
+    let _ = app.emit("open-paths", ());
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+#[tauri::command]
+fn take_pending_open() -> Vec<String> {
+    std::mem::take(&mut *PENDING_OPEN.lock().unwrap())
+}
+
 type R<T> = Result<T, String>;
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> R<T> + Send + 'static) -> R<T> {
@@ -39,6 +70,24 @@ async fn pick_zip(app: AppHandle) -> R<Option<String>> {
 #[tauri::command]
 async fn pick_folder(app: AppHandle, title: String) -> R<Option<String>> {
     pick(app, move |a| a.dialog().file().set_title(title).blocking_pick_folder().and_then(|p| p.into_path().ok())).await
+}
+
+#[tauri::command]
+async fn pick_files(app: AppHandle) -> R<Vec<String>> {
+    blocking(move || {
+        let picked = app.dialog().file().set_title("Choose files to include").blocking_pick_files().unwrap_or_default();
+        Ok(picked.into_iter().filter_map(|p| p.into_path().ok()).map(|p| p.to_string_lossy().into_owned()).collect())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn pick_folders(app: AppHandle) -> R<Vec<String>> {
+    blocking(move || {
+        let picked = app.dialog().file().set_title("Choose folders to include").blocking_pick_folders().unwrap_or_default();
+        Ok(picked.into_iter().filter_map(|p| p.into_path().ok()).map(|p| p.to_string_lossy().into_owned()).collect())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -88,13 +137,83 @@ async fn build_index(app: State<'_, App>, window: AppHandle, source: String, tar
 }
 
 #[tauri::command]
-async fn create_archive(app: State<'_, App>, window: AppHandle, folder: String, target: String, embed: bool) -> R<ArchiveDto> {
+async fn create_archive(app: State<'_, App>, window: AppHandle, sources: Vec<String>, target: String, embed: bool) -> R<ArchiveDto> {
     let (core, cancel) = (app.core.clone(), app.work_cancel.clone());
     cancel.store(false, Ordering::Relaxed);
     blocking(move || {
-        core.create_archive(PathBuf::from(folder).as_path(), PathBuf::from(target).as_path(), embed, &mut |p| { let _ = window.emit("index-progress", p); }, &cancel)
+        let sources: Vec<PathBuf> = sources.into_iter().map(PathBuf::from).collect();
+        core.create_archive(&sources, PathBuf::from(target).as_path(), embed, &mut |p| { let _ = window.emit("index-progress", p); }, &cancel)
     })
     .await
+}
+
+#[tauri::command]
+async fn plan_selection(app: State<'_, App>, sources: Vec<String>, target: Option<String>) -> R<SelectionPlanDto> {
+    let core = app.core.clone();
+    blocking(move || {
+        let sources: Vec<PathBuf> = sources.into_iter().map(PathBuf::from).collect();
+        core.plan_selection(&sources, target.as_deref().map(std::path::Path::new))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn build_index_in_place(app: State<'_, App>, window: AppHandle, source: String, embed: bool) -> R<ArchiveDto> {
+    let (core, cancel) = (app.core.clone(), app.work_cancel.clone());
+    cancel.store(false, Ordering::Relaxed);
+    blocking(move || core.index_archive_in_place(PathBuf::from(source).as_path(), embed, &mut |p| { let _ = window.emit("index-progress", p); }, &cancel)).await
+}
+
+#[tauri::command]
+async fn estimate_build(app: State<'_, App>, sources: Vec<String>, embed: bool, in_place: bool, target: Option<String>) -> R<EstimateDto> {
+    let core = app.core.clone();
+    blocking(move || {
+        let sources: Vec<PathBuf> = sources.into_iter().map(PathBuf::from).collect();
+        core.estimate(&sources, embed, in_place, target.as_deref().map(std::path::Path::new))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn recover_archive(app: State<'_, App>, path: String) -> R<String> {
+    let core = app.core.clone();
+    blocking(move || core.recover_archive(PathBuf::from(path).as_path())).await
+}
+
+#[tauri::command]
+async fn resources(app: State<'_, App>) -> R<ResourcesDto> {
+    let core = app.core.clone();
+    blocking(move || Ok(core.resources())).await
+}
+
+fn finder_state() -> FinderActionDto {
+    let services = crate::finder_action::services_dir().filter(|_| cfg!(target_os = "macos"));
+    FinderActionDto {
+        supported: services.is_some(),
+        installed: services.as_deref().is_some_and(crate::finder_action::is_installed),
+        menu_title: crate::finder_action::MENU_TITLE.into(),
+    }
+}
+
+#[tauri::command]
+async fn finder_action_status() -> R<FinderActionDto> {
+    blocking(|| Ok(finder_state())).await
+}
+
+#[tauri::command]
+async fn finder_action_set(enabled: bool) -> R<FinderActionDto> {
+    blocking(move || {
+        let services = crate::finder_action::services_dir().filter(|_| cfg!(target_os = "macos")).ok_or("Finder menu items are only available on a Mac")?;
+        if enabled { crate::finder_action::install(&services).map(|_| ()) } else { crate::finder_action::remove(&services) }.map_err(|e| e.to_string())?;
+        Ok(finder_state())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn unload_models(app: State<'_, App>) -> R<bool> {
+    let core = app.core.clone();
+    blocking(move || Ok(core.unload_models())).await
 }
 
 #[tauri::command]
@@ -203,23 +322,59 @@ async fn clear_cache(app: State<'_, App>) -> R<CacheDto> {
 }
 
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        // A second launch (for example "Open With" on Windows or Linux) hands its files to the running window.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| hand_over(app, existing_paths(args.into_iter().skip(1)))))
         .setup(|app| {
             let dir = app.path().app_config_dir().expect("a config directory");
+            let core = Arc::new(Core::new(dir));
+            Core::spawn_idle_sweeper(&core);
             app.manage(App {
-                core: Arc::new(Core::new(dir)),
+                core,
                 ask_cancel: Arc::new(AtomicBool::new(false)),
                 work_cancel: Arc::new(AtomicBool::new(false)),
                 download_cancel: Arc::new(AtomicBool::new(false)),
             });
+            queue_open(existing_paths(std::env::args().skip(1)));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            pick_zip, pick_folder, pick_gguf, pick_save, open_archive, close_archive, preview, search, build_index,
-            create_archive, cancel_work, ask, cancel_ask, models, download_plan, download, cancel_download,
+            pick_zip, pick_folder, pick_files, pick_folders, pick_gguf, pick_save, open_archive, close_archive, preview, search, build_index,
+            create_archive, plan_selection, cancel_work, build_index_in_place, estimate_build, recover_archive, resources, unload_models, finder_action_status, finder_action_set, take_pending_open, ask, cancel_ask, models, download_plan, download, cancel_download,
             verify_model, use_model, remove_model, import_gguf, get_settings, set_settings, cache_info, clear_cache
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running KnowZIP");
+        .build(tauri::generate_context!())
+        .expect("error while building KnowZIP");
+    app.run(|handle, event| {
+        // macOS delivers "Open With", Dock-icon drops and `open -a` as an Opened event.
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        if let tauri::RunEvent::Opened { urls } = &event {
+            let paths = urls.iter().filter_map(|u| u.to_file_path().ok()).map(|p| p.to_string_lossy().into_owned()).collect();
+            hand_over(handle, paths);
+        }
+        let _ = (handle, event);
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_existing_non_option_arguments_are_treated_as_files() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("a.txt");
+        std::fs::write(&f, "x").unwrap();
+        let args = vec![f.to_string_lossy().into_owned(), "--verbose".into(), "/nope/missing".into(), d.path().to_string_lossy().into_owned()];
+        assert_eq!(existing_paths(args), vec![f.to_string_lossy().into_owned(), d.path().to_string_lossy().into_owned()]);
+    }
+
+    #[test]
+    fn early_opened_files_are_kept_until_the_page_takes_them() {
+        queue_open(vec!["/a".into()]);
+        queue_open(vec!["/b".into()]);
+        assert_eq!(take_pending_open(), vec!["/a".to_string(), "/b".to_string()]);
+        assert!(take_pending_open().is_empty());
+    }
 }

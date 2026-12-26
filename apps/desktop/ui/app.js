@@ -75,7 +75,7 @@ function confirmDialog({ title, body, ok = 'OK', cancel = 'Cancel', danger = fal
 // -------------------------------------------------------------------- state
 const S = {
   screen: 'home', archive: null, selected: null, thread: [], asking: false,
-  models: null, settings: null, working: false, preview: null,
+  models: null, settings: null, working: false, preview: null, build: null,
 };
 
 // --------------------------------------------------------------- navigation
@@ -85,7 +85,7 @@ function show(name) {
     if (b.dataset.screen === name) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
   }
   for (const s of document.querySelectorAll('.screen')) s.hidden = s.id !== 'screen-' + name;
-  ({ home: renderHome, archive: renderArchive, ask: renderAsk, models: renderModels, settings: renderSettings })[name]();
+  ({ home: renderHome, archive: renderArchive, ask: renderAsk, models: renderModels, settings: renderSettings, create: renderBuild })[name]();
   $('#main').scrollTop = 0;
 }
 document.querySelectorAll('#nav button').forEach((b) => b.addEventListener('click', () => show(b.dataset.screen)));
@@ -104,7 +104,8 @@ async function renderHome() {
   root.append(h('h1', { id: 'h-home' }, 'KnowZIP'), h('p', { class: 'sub' }, 'Ask questions about the files in a ZIP. Answers come from your own documents, with sources you can check. Nothing leaves this computer.'));
   root.append(h('div', { class: 'row' },
     h('button', { class: 'btn primary', onclick: openZip }, 'Open a ZIP…'),
-    h('button', { class: 'btn', onclick: createFromFolder }, 'Create a KnowZIP from a folder…')));
+    h('button', { class: 'btn', onclick: () => startCreate([]) }, 'Create a KnowZIP from files or folders…')));
+  root.append(h('p', { class: 'small muted' }, 'Tip: drop a ZIP, files or folders onto this window.'));
 
   const status = h('div', { class: 'card' }, h('h3', {}, 'Models'), h('p', { class: 'muted' }, 'Checking…'));
   root.append(status);
@@ -135,24 +136,24 @@ async function openZip() {
 
 async function loadArchive(path) {
   try {
-    S.archive = await call('open_archive', { path });
+    S.archive = await invoke('open_archive', { path });
     S.selected = null; S.preview = null; S.thread = [];
     show('archive');
-  } catch { /* toast already shown */ }
+  } catch (e) {
+    const msg = String(e);
+    if (msg.startsWith('[needs-recovery]')) return recoverFlow(path, msg.replace('[needs-recovery] ', ''));
+    toast(msg, true);
+  }
 }
 
-async function createFromFolder() {
-  const folder = await call('pick_folder', { title: 'Choose the folder to put in a new ZIP' });
-  if (!folder) return;
-  const name = folder.split(/[\\/]/).filter(Boolean).pop() + '.zip';
-  const target = await call('pick_save', { defaultName: name });
-  if (!target) return;
-  S.settings = S.settings || await call('get_settings');
-  const embed = await chooseEmbed(S.settings.embed_by_default);
-  if (embed === null) return;
-  show('archive');
-  S.archive = null;
-  runBuild(() => call('create_archive', { folder, target, embed }));
+/** A leftover journal means an in-place update was interrupted: offer to put the file right. */
+async function recoverFlow(path, why) {
+  const ok = await confirmDialog({ title: 'This ZIP needs recovery', body: why + ' Recovering restores the file to a correct state: it keeps a finished update, or puts the original back exactly.', ok: 'Recover', cancel: 'Not now' });
+  if (!ok) return;
+  try {
+    toast(await invoke('recover_archive', { path }));
+    loadArchive(path);
+  } catch (e) { toast(String(e), true); }
 }
 
 // -------------------------------------------------------------- build / index
@@ -190,22 +191,156 @@ async function runBuild(job) {
   finally { un(); S.working = false; renderArchive(); }
 }
 
-async function chooseEmbed(defaultOn) {
-  S.models = S.models || await call('models');
-  const emb = S.models.models.find((x) => x.kind === 'embedding');
-  const ok = emb && ['installed', 'present'].includes(emb.status);
-  return new Promise((resolve) => {
-    const dlg = $('#confirm');
-    const cb = h('input', { type: 'checkbox', id: 'embed-cb', checked: ok && defaultOn, disabled: !ok });
-    clear(dlg).append(h('h3', { id: 'confirm-title' }, 'How should this ZIP be indexed?'),
-      h('p', { class: 'small' }, 'Keyword search is always included. Search by meaning also finds passages that use different words than your question (and works across languages), but takes longer to build.'),
-      h('div', { class: 'row' }, cb, h('label', { for: 'embed-cb', style: null }, 'Include search by meaning')),
-      !ok && h('p', { class: 'small muted' }, 'The embedding model is not installed. Install it in Models first to turn this on.'),
-      h('menu', {}, h('button', { class: 'btn', onclick: () => dlg.close('cancel') }, 'Cancel'),
-        h('button', { class: 'btn primary', autofocus: true, onclick: () => dlg.close('ok') }, 'Build index')));
-    dlg.onclose = () => resolve(dlg.returnValue === 'ok' ? cb.checked : null);
-    dlg.showModal();
-  });
+// -------------------------------------------------------------- build panel
+const baseName = (p) => p.split(/[\\/]/).filter(Boolean).pop() || p;
+const dirOf = (p) => p.replace(/[\\/][^\\/]*$/, '');
+
+/** Start the "create from files and folders" flow, optionally with items already chosen. */
+async function startCreate(paths) {
+  S.settings = S.settings || await call('get_settings');
+  S.models = S.models || await call('models').catch(() => null);
+  S.build = { kind: 'create', sources: [...new Set(paths)], embed: S.settings.embed_by_default, inPlace: false, target: null, plan: null, planError: null, est: null, estError: null, token: 0 };
+  show('create');
+  refreshBuild();
+}
+
+/** Start the "add a search index to this ZIP" flow. */
+async function startIndex() {
+  S.settings = S.settings || await call('get_settings');
+  S.models = S.models || await call('models').catch(() => null);
+  S.build = { kind: 'index', zip: S.archive.path, name: S.archive.name, sources: [S.archive.path], embed: S.settings.embed_by_default, inPlace: false, target: null, plan: null, planError: null, est: null, estError: null, token: 0 };
+  show('create');
+  refreshBuild();
+}
+
+const embeddingReady = () => { const e = S.models && S.models.models.find((x) => x.kind === 'embedding'); return !!e && ['installed', 'present'].includes(e.status); };
+
+function addSources(paths) {
+  const b = S.build; if (!b || b.kind !== 'create') return;
+  const before = b.sources.length;
+  for (const p of paths) if (!b.sources.includes(p)) b.sources.push(p);
+  if (b.sources.length === before) return;
+  b.target = b.target; refreshBuild(); renderBuild();
+}
+
+/** Recompute the layout preview and the estimate; stale answers are ignored. */
+async function refreshBuild() {
+  const b = S.build; if (!b) return;
+  const token = ++b.token;
+  b.plan = b.est = null; b.planError = b.estError = null;
+  if (!b.sources.length) { drawBuildDetails(); return; }
+  const target = b.inPlace ? null : b.target;
+  const jobs = [];
+  if (b.kind === 'create') {
+    jobs.push(invoke('plan_selection', { sources: b.sources, target }).then((r) => { if (token === b.token) b.plan = r; }, (e) => { if (token === b.token) b.planError = String(e); }));
+  }
+  jobs.push(invoke('estimate_build', { sources: b.sources, embed: b.embed && embeddingReady(), inPlace: b.inPlace, target }).then((r) => { if (token === b.token) b.est = r; }, (e) => { if (token === b.token) b.estError = String(e); }));
+  await Promise.all(jobs);
+  if (token === b.token && S.screen === 'create') drawBuildDetails();
+}
+
+function renderBuild() {
+  const root = clear($('#screen-create'));
+  const b = S.build;
+  if (!b) { root.append(h('h1', { id: 'h-create' }, 'Create a KnowZIP'), h('div', { class: 'empty' }, h('button', { class: 'btn primary', onclick: () => startCreate([]) }, 'Choose files or folders…'))); return; }
+  if (S.working) return;
+  const isCreate = b.kind === 'create';
+  root.append(h('h1', { id: 'h-create' }, isCreate ? 'Create a KnowZIP' : 'Build a search index'),
+    h('p', { class: 'sub' }, isCreate ? 'Choose files and folders. Your originals are not changed; a new ZIP is written.' : `For ${b.name}. Your original ZIP is changed only if you choose to update it in place.`));
+
+  if (isCreate) {
+    const list = h('ul', { class: 'list', id: 'sources', 'aria-label': 'Chosen files and folders' });
+    const drawSources = () => {
+      clear(list).append(...b.sources.map((p) => h('li', { class: 'row spread' }, h('span', {}, h('strong', { class: 'name' }, baseName(p)), ' ', h('span', { class: 'small muted mono' }, dirOf(p))),
+        h('button', { class: 'btn', 'aria-label': 'Remove ' + baseName(p), onclick: () => { b.sources = b.sources.filter((x) => x !== p); b.token++; refreshBuild(); renderBuild(); } }, 'Remove'))));
+      if (!b.sources.length) list.append(h('li', { class: 'empty' }, 'Nothing chosen yet. Add files or folders, or drop them onto this window.'));
+    };
+    drawSources();
+    root.append(h('div', { class: 'card' }, h('div', { class: 'row' },
+      h('button', { class: 'btn primary', id: 'add-files', onclick: async () => { addSources(await call('pick_files')); } }, 'Add files…'),
+      h('button', { class: 'btn', id: 'add-folders', onclick: async () => { addSources(await call('pick_folders')); } }, 'Add folders…'),
+      b.sources.length ? h('button', { class: 'btn', onclick: () => { b.sources = []; b.token++; refreshBuild(); renderBuild(); } }, 'Clear') : null), list));
+  } else {
+    const canInPlace = S.archive && S.archive.knowledge.status === 'none';
+    const mode = (inPlace, id, title, text, disabled) => h('div', { class: 'field' }, h('label', { for: id, style: null }, h('input', { type: 'radio', name: 'mode', id, checked: b.inPlace === inPlace, disabled, onchange: () => { b.inPlace = inPlace; refreshBuild(); renderBuild(); } }), ' ', title), h('div', { class: 'hint' }, text));
+    root.append(h('div', { class: 'card', role: 'radiogroup', 'aria-label': 'Where the index is saved' },
+      mode(false, 'mode-new', 'Save as a new ZIP (recommended)', 'Your original ZIP stays exactly as it is. The new file holds a copy of your files plus the index, so it needs about as much disk space as the original.', false),
+      mode(true, 'mode-inplace', 'Update this ZIP itself', canInPlace
+        ? 'Changes the original file. It needs almost no extra space and is quick, and your files inside are not rewritten. If anything goes wrong, the file is put back exactly as it was.'
+        : 'Not available: this ZIP already has an index, or its index is damaged. Save a new ZIP instead.', !canInPlace)));
+  }
+
+  const ready = embeddingReady();
+  root.append(h('div', { class: 'card' }, h('div', { class: 'field row' },
+    h('input', { type: 'checkbox', id: 'embed-cb', checked: b.embed && ready, disabled: !ready, onchange: (e) => { b.embed = e.target.checked; refreshBuild(); } }),
+    h('label', { for: 'embed-cb', style: null }, 'Include search by meaning')),
+    h('div', { class: 'hint small muted' }, 'Keyword search is always included. Search by meaning also finds passages that use different words than your question, and works across languages, but it takes much longer to build.'),
+    !ready ? h('p', { class: 'small muted' }, 'The embedding model is not installed. Install it in Models to turn this on.') : null));
+
+  root.append(h('div', { id: 'build-details', 'aria-live': 'polite' }));
+  root.append(h('div', { id: 'build-actions' }));
+  drawBuildDetails();
+}
+
+function drawBuildDetails() {
+  const box = $('#build-details'), actions = $('#build-actions'); const b = S.build;
+  if (!box || !b) return;
+  clear(box); clear(actions);
+  const isCreate = b.kind === 'create';
+
+  // Layout preview
+  if (isCreate && b.planError) box.append(h('div', { class: 'banner bad' }, b.planError));
+  if (isCreate && b.plan) {
+    const p = b.plan;
+    box.append(h('div', { class: 'card', id: 'layout' }, h('h3', {}, `The new ZIP will contain ${plural(p.total_files, 'file', 'files')} (${p.total_size})`),
+      h('ul', { class: 'small' }, p.top_level.map((t) => h('li', {}, h('span', { class: 'mono' }, t.name), t.name.endsWith('/') ? ` (${plural(t.files, 'file', 'files')})` : ''))),
+      h('details', {}, h('summary', {}, 'Show every file'), h('ul', { class: 'small' }, p.files.map((f) => h('li', {}, h('span', { class: 'mono' }, f.path), ' ', h('span', { class: 'muted' }, f.size))),
+        p.files_hidden ? h('li', { class: 'muted' }, `and ${p.files_hidden} more`) : null)),
+      p.renamed.length ? h('div', { class: 'banner warn small' }, h('strong', {}, 'Renamed to avoid overwriting a file with the same name:'), h('ul', {}, p.renamed.map((r) => h('li', {}, h('span', { class: 'mono' }, r.from), ' became ', h('span', { class: 'mono' }, r.to))))) : null,
+      p.duplicates_ignored ? h('p', { class: 'small muted' }, `${plural(p.duplicates_ignored, 'file was', 'files were')} chosen more than once and will be stored once.`) : null,
+      p.skipped_total ? h('details', {}, h('summary', {}, `${plural(p.skipped_total, 'item', 'items')} left out`), h('ul', { class: 'small' }, p.skipped.map((u) => h('li', {}, h('span', { class: 'mono' }, u.path), ': ', u.reason)))) : null));
+  }
+
+  // Estimate
+  if (b.estError && b.sources.length) box.append(h('div', { class: 'banner bad' }, b.estError));
+  if (b.est) {
+    const e = b.est;
+    box.append(h('div', { class: 'card', id: 'estimate' }, h('h3', {}, 'What to expect'),
+      h('dl', { class: 'facts' },
+        h('dt', {}, 'Index added'), h('dd', {}, e.index_text),
+        h('dt', {}, b.inPlace ? 'Size after updating' : 'Size of the new ZIP'), h('dd', {}, e.output_text),
+        h('dt', {}, 'Time'), h('dd', {}, e.time_text + (b.embed && embeddingReady() ? ` (${e.time_keyword_text} without search by meaning)` : '')),
+        h('dt', {}, 'Disk space needed'), h('dd', {}, e.required_text + (e.free_text ? ` (${e.free_text} free)` : ' (free space unknown)'))),
+      ...e.notes.map((n) => h('div', { class: 'banner small ' + (/Not enough/.test(n) ? 'bad' : 'warn') }, n))));
+  }
+
+  // Where to save, and go
+  const needsTarget = !b.inPlace;
+  if (needsTarget) {
+    const def = isCreate ? (b.sources.length === 1 ? baseName(b.sources[0]).replace(/\.zip$/i, '') : 'KnowZIP') + '.zip' : b.name.replace(/\.zip$/i, '') + '.knowzip.zip';
+    box.append(h('div', { class: 'card' }, h('div', { class: 'row' }, h('strong', {}, 'Save the new ZIP as'),
+      h('button', { class: 'btn', id: 'pick-target', onclick: async () => { const t = await call('pick_save', { defaultName: def }); if (t) { b.target = t; refreshBuild(); drawBuildDetails(); } } }, b.target ? 'Change…' : 'Choose…')),
+      h('p', { class: 'mono small', id: 'target-path' }, b.target || 'Not chosen yet')));
+  }
+  const ok = b.sources.length && b.est && !b.estError && b.est.enough_space && (!isCreate || (b.plan && !b.planError)) && (!needsTarget || b.target);
+  actions.append(h('div', { class: 'row' },
+    h('button', { class: 'btn primary', id: 'go', disabled: !ok, onclick: startBuild }, b.inPlace ? 'Update this ZIP' : (isCreate ? 'Create KnowZIP' : 'Build index')),
+    h('button', { class: 'btn', onclick: () => { S.build = null; show(S.archive ? 'archive' : 'home'); } }, 'Cancel')));
+  if (b.est && !b.est.enough_space) actions.append(h('p', { class: 'small', style: null }, 'There is not enough free disk space where the result would be saved. Choose another location or free up space.'));
+}
+
+async function startBuild() {
+  const b = S.build; if (!b || S.working) return;
+  const embed = b.embed && embeddingReady();
+  if (b.inPlace) {
+    const ok = await confirmDialog({ title: 'Update this ZIP itself?', body: 'This changes the original file. Your files inside it are not rewritten, and KnowZIP saves what it needs to put the file back exactly as it was if anything goes wrong or the computer loses power. Keep the file where it is and avoid using it in other programs until this finishes.', ok: 'Update this ZIP', cancel: 'Cancel' });
+    if (!ok) return;
+  }
+  S.build = null;
+  show('archive'); S.archive = b.kind === 'index' && b.inPlace ? null : S.archive;
+  if (b.kind === 'create') runBuild(() => call('create_archive', { sources: b.sources, target: b.target, embed }));
+  else if (b.inPlace) runBuild(() => call('build_index_in_place', { source: b.zip, embed }));
+  else runBuild(() => call('build_index', { source: b.zip, target: b.target, embed }));
 }
 
 // ------------------------------------------------------------------ archive
@@ -229,14 +364,14 @@ function renderArchive() {
       h('button', { class: 'link', onclick: () => show('ask') }, 'Ask a question')));
     if (k.semantic.note) root.append(h('div', { class: 'banner warn small' }, k.semantic.note));
     if (k.unsupported.length) root.append(h('details', {}, h('summary', {}, `${plural(k.unsupported.length, 'file', 'files')} cannot be searched (still in the ZIP)`),
-      h('ul', {}, k.unsupported.map((u) => h('li', { class: 'small' }, h('span', { class: 'mono' }, u.path), ' — ', u.reason)))));
+      h('ul', {}, k.unsupported.map((u) => h('li', { class: 'small' }, h('span', { class: 'mono' }, u.path), ': ', u.reason)))));
   } else {
-    const embedHint = 'Your original ZIP is never changed: KnowZIP writes a new file next to it.';
+    const embedHint = 'By default your original ZIP is not changed: KnowZIP writes a new file.';
     root.append(h('div', { class: 'banner ' + (k.status === 'damaged' ? 'bad' : 'warn') },
       h('strong', {}, { none: 'This ZIP has no search index yet.', incompatible: 'This ZIP was indexed by a newer KnowZIP.', damaged: 'The search index in this ZIP is damaged.' }[k.status]),
       k.problems.length ? h('ul', { class: 'small' }, k.problems.map((p) => h('li', {}, p))) : null,
       h('p', { class: 'small' }, `To ask questions, build an index. ${a.file_count} files, ${fmtBytes(a.uncompressed_bytes)} unpacked. ${embedHint}`),
-      h('button', { class: 'btn primary', onclick: buildIndexFlow }, 'Build search index…')));
+      h('button', { class: 'btn primary', onclick: startIndex }, 'Build search index…')));
   }
 
   const left = h('div', {}); const right = h('div', { id: 'preview-pane' });
@@ -251,7 +386,7 @@ function renderArchive() {
   };
   filter.addEventListener('input', draw);
   const searchRow = k.status === 'ready' ? searchBox() : null;
-  left.append(searchRow, h('div', { class: 'field' }, filter), list);
+  left.append(...[searchRow, h('div', { class: 'field' }, filter), list].filter(Boolean));
   draw();
   drawPreview(right);
 }
@@ -288,17 +423,6 @@ function drawPreview(pane) {
     p.summary ? h('div', { class: 'banner small', 'aria-label': 'Summary' }, h('strong', {}, 'Summary: '), p.summary, p.outline && p.outline.length > 1 ? h('div', { class: 'muted' }, 'Sections: ' + p.outline.slice(0, 8).join(' · ')) : null) : null,
     p.kind === 'text' ? h('pre', { class: 'preview', tabindex: 0 }, p.text) : h('p', { class: 'muted' }, 'This file is not plain text, so there is no preview. It is still in the ZIP and extracts normally.'),
     p.truncated ? h('p', { class: 'small muted' }, 'Showing the first 200 KB.') : null));
-}
-
-async function buildIndexFlow() {
-  const a = S.archive;
-  const base = a.name.replace(/\.zip$/i, '');
-  S.settings = S.settings || await call('get_settings');
-  const embed = await chooseEmbed(S.settings.embed_by_default);
-  if (embed === null) return;
-  const target = await call('pick_save', { defaultName: base + '.knowzip.zip' });
-  if (!target) return;
-  runBuild(() => call('build_index', { source: a.path, target, embed }));
 }
 
 // ---------------------------------------------------------------------- ask
@@ -451,7 +575,7 @@ async function renderModels() {
       h('td', {}, h('strong', {}, r.name), ' ', h('span', { class: 'muted small' }, r.quantization), r.active ? h('span', { class: 'badge good' }, ' active') : null, r.recommended ? h('span', { class: 'badge accent' }, ' recommended') : null,
         h('div', { class: 'small muted' }, r.publisher + ' · ' + r.runtime), r.notes ? h('div', { class: 'small muted' }, r.notes) : null),
       h('td', {}, fmtBytes(r.download_bytes)), h('td', {}, r.license),
-      h('td', {}, r.fit ? [h('span', { class: 'badge ' + fitText[r.fit][0] }, fitText[r.fit][1]), h('div', { class: 'small muted' }, 'about ' + fmtBytes(r.memory_bytes) + ' of memory'), r.fit_notes.map((n) => h('div', { class: 'small muted' }, n))] : h('span', { class: 'muted' }, '—')),
+      h('td', {}, r.fit ? [h('span', { class: 'badge ' + fitText[r.fit][0] }, fitText[r.fit][1]), h('div', { class: 'small muted' }, 'about ' + fmtBytes(r.memory_bytes) + ' of memory'), r.fit_notes.map((n) => h('div', { class: 'small muted' }, n))] : h('span', { class: 'muted' }, 'n/a')),
       h('td', {}, statusText[r.status], r.status_detail ? h('div', { class: 'small muted' }, r.status_detail) : null), h('td', {}, actions)));
   }
   root.append(h('div', { class: 'card', style: null }, table));
@@ -524,7 +648,10 @@ async function renderSettings() {
     field('Ollama model name', h('input', { type: 'text', id: 's-ollama_model', value: s.ollama_model })),
     field('Ollama address', h('input', { type: 'text', id: 's-ollama_endpoint', value: s.ollama_endpoint }), 'Only addresses on this computer are accepted, so your documents are never sent elsewhere.'),
     h('h3', {}, 'Performance'),
-    field('Processor use', sel('performance', [['efficient', 'Efficient (quiet, a quarter of the cores)'], ['balanced', 'Balanced'], ['maximum', 'Maximum (all cores)']])),
+    field('Processor use', sel('performance', [['efficient', 'Efficient (quiet: one core while indexing)'], ['balanced', 'Balanced (two cores while indexing)'], ['maximum', 'Maximum (all cores)']]), 'Applies to building indexes and to answers. Spinning idle threads are always off, because they only wasted battery.'),
+    h('div', { class: 'field row' }, h('input', { type: 'checkbox', id: 's-battery_aware', checked: s.battery_aware }), h('label', { for: 's-battery_aware', style: null }, 'Use one processor core for indexing while on battery power or in low power mode')),
+    field('Free models from memory after (minutes without use)', num('unload_after_minutes', 0, 720), '0 keeps the models loaded until you quit. They reload automatically the next time they are needed.'),
+    h('div', { class: 'field', id: 'resources' }),
     field('Graphics processor', sel('gpu', [['auto', 'Use it when available (Metal on Mac)'], ['cpuonly', 'Processor only']]), 'The Apple Neural Engine is not used yet.'),
     field('Passages shown to the model', num('max_sources', 1, 8), 'Three worked best with small models: more passages made answers slower without making them more accurate.'),
     field('Context size (tokens of source text)', num('context_tokens', 400, 16000, 100)),
@@ -534,10 +661,36 @@ async function renderSettings() {
   async function save() {
     const v = (id) => $('#s-' + id);
     const next = { ...s, backend: v('backend').value, ollama_model: v('ollama_model').value, ollama_endpoint: v('ollama_endpoint').value, performance: v('performance').value, gpu: v('gpu').value,
-      max_sources: +v('max_sources').value, context_tokens: +v('context_tokens').value, max_answer_tokens: +v('max_answer_tokens').value, embed_by_default: v('embed_by_default').checked };
+      max_sources: +v('max_sources').value, context_tokens: +v('context_tokens').value, max_answer_tokens: +v('max_answer_tokens').value, embed_by_default: v('embed_by_default').checked,
+      battery_aware: v('battery_aware').checked, unload_after_minutes: +v('unload_after_minutes').value };
     try { S.settings = await call('set_settings', { settings: next }); S.models = null; toast('Saved.'); renderSettings(); } catch {}
   }
   root.append(form);
+  const drawResources = async () => {
+    const box = $('#resources'); if (!box) return;
+    try {
+      const r = await call('resources');
+      const power = { mains: 'plugged in', battery: 'on battery' + (r.battery_percent != null ? ` (${r.battery_percent}%)` : ''), unknown: 'power source unknown' }[r.power_source];
+      clear(box).append(h('div', { class: 'small' }, h('strong', {}, 'In memory now: '),
+        [r.embedding_loaded ? 'search by meaning' : null, r.generation_loaded ? 'answer model' : null].filter(Boolean).join(' and ') || 'no models', ' · this computer is ' + power + (r.low_power_mode ? ', low power mode on' : '') + ' '),
+        h('button', { class: 'btn', id: 'free-memory', disabled: !r.embedding_loaded && !r.generation_loaded, onclick: async () => { const freed = await call('unload_models'); toast(freed ? 'Models freed from memory.' : 'Nothing to free, or a job is still using them.'); drawResources(); } }, 'Free memory now'));
+    } catch { /* toast shown */ }
+  };
+  drawResources();
+
+  const finderBox = h('div', { class: 'card', id: 'finder-action' });
+  root.append(finderBox);
+  const drawFinder = async () => {
+    try {
+      const f = await call('finder_action_status');
+      if (!f.supported) { finderBox.hidden = true; return; }
+      clear(finderBox).append(h('h3', {}, 'Finder right-click menu'),
+        h('p', { class: 'small' }, f.installed ? `Installed. In Finder, right-click files or folders and choose Quick Actions, then "${f.menu_title}".` : `Adds "${f.menu_title}" to Finder's right-click menu (under Quick Actions), so you can start a new KnowZIP from the files you selected. It only opens KnowZIP with those files; nothing runs until you choose it.`),
+        h('button', { class: 'btn', id: 'finder-toggle', onclick: async () => { try { await call('finder_action_set', { enabled: !f.installed }); } finally { drawFinder(); } } }, f.installed ? 'Remove from Finder' : 'Add to Finder'),
+        h('p', { class: 'small muted' }, 'You can also drag files, folders or a ZIP onto the KnowZIP window or its Dock icon, or use Open With on a ZIP.'));
+    } catch { finderBox.hidden = true; }
+  };
+  drawFinder();
 
   root.append(h('div', { class: 'card' }, h('h3', {}, 'Privacy'),
     h('ul', { class: 'small' },
@@ -557,5 +710,28 @@ async function renderSettings() {
   root.append(h('div', { class: 'card small muted' }, 'KnowZIP 0.1.0 · built-in model runtime: ' + (m ? (m.native_backend ? 'yes' : 'no') : 'unknown')));
 }
 
+// --------------------------------------------------- dropped and opened items
+/** Files arrive by drag and drop, "Open With", the Dock icon, or the command line. */
+function handleIncoming(paths) {
+  if (!Array.isArray(paths) || !paths.length) return;
+  if (S.working) { toast('Wait for the current job to finish first.'); return; }
+  if (S.screen === 'create' && S.build) {
+    if (S.build.kind === 'create') addSources(paths); else toast('Drop files on the Home screen to start a new ZIP.');
+    return;
+  }
+  if (paths.length === 1 && /\.zip$/i.test(paths[0])) { loadArchive(paths[0]); return; }
+  startCreate(paths);
+}
+
+async function wireIncoming() {
+  const over = (on) => document.body.classList.toggle('dragging', on);
+  await listen('tauri://drag-enter', () => over(true));
+  await listen('tauri://drag-leave', () => over(false));
+  await listen('tauri://drag-drop', (e) => { over(false); handleIncoming(e.payload && e.payload.paths); });
+  await listen('open-paths', async () => { try { handleIncoming(await invoke('take_pending_open')); } catch { /* ignore */ } });
+  try { handleIncoming(await invoke('take_pending_open')); } catch { /* nothing was opened at launch */ }
+}
+
 // --------------------------------------------------------------------- boot
 show('home');
+wireIncoming();
