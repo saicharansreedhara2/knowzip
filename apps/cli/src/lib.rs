@@ -14,7 +14,7 @@ use knowzip_archive::{inspect, Limits};
 use knowzip_extractor::Registry;
 use knowzip_indexer::{index_existing_zip, BuildOptions, BuildStats, Stage};
 use knowzip_answer::{ask, AskOptions, Level, Support};
-use knowzip_inference::{E5Embedder, HttpGenerator};
+use knowzip_inference::{E5Embedder, E5Options, EmbedAccel, HttpGenerator};
 use knowzip_knowledge::{Catalog, Embedder};
 use knowzip_retrieval::{hybrid_search, VectorSearcher};
 use knowzip_model_manager as mm;
@@ -26,8 +26,30 @@ struct Cli {
     /// Embedding model directory (model.onnx, tokenizer.json, config.json)
     #[arg(long, global = true, env = "KNOWZIP_MODEL_DIR")]
     model_dir: Option<PathBuf>,
+    /// Hardware for the embedding model: cpu (default), coreml, cuda or directml. Falls back to cpu when unavailable
+    #[arg(long, global = true, value_enum, env = "KNOWZIP_EMBED_ACCEL", default_value_t = AccelArg::Cpu)]
+    embed_accel: AccelArg,
     #[command(subcommand)]
     cmd: Cmd,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum AccelArg {
+    Cpu,
+    Coreml,
+    Cuda,
+    Directml,
+}
+
+impl From<AccelArg> for EmbedAccel {
+    fn from(a: AccelArg) -> Self {
+        match a {
+            AccelArg::Cpu => EmbedAccel::Cpu,
+            AccelArg::Coreml => EmbedAccel::CoreMl,
+            AccelArg::Cuda => EmbedAccel::Cuda,
+            AccelArg::Directml => EmbedAccel::DirectMl,
+        }
+    }
 }
 
 fn model_dir(opt: &Option<PathBuf>) -> PathBuf {
@@ -36,10 +58,14 @@ fn model_dir(opt: &Option<PathBuf>) -> PathBuf {
     })
 }
 
-fn load_embedder(opt: &Option<PathBuf>) -> Result<E5Embedder, Box<dyn std::error::Error>> {
+fn load_embedder(opt: &Option<PathBuf>, accel: EmbedAccel) -> Result<E5Embedder, Box<dyn std::error::Error>> {
     let dir = model_dir(opt);
     eprintln!("Loading embedding model from {}", dir.display());
-    Ok(E5Embedder::load(&dir)?)
+    let emb = E5Embedder::load_with(&dir, E5Options { accel, ..Default::default() })?;
+    if emb.accelerator() != accel {
+        eprintln!("note: {} is not available here; using the {}", accel.label(), emb.accelerator().label().to_lowercase());
+    }
+    Ok(emb)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -383,6 +409,13 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         Cmd::Hardware => {
             let hw = knowzip_hardware_detection::detect(&mm::default_root());
             println!("{}", serde_json::to_string_pretty(&hw)?);
+            let built: Vec<&str> = EmbedAccel::ALL.iter().filter(|a| a.is_built_in()).map(|a| a.label()).collect();
+            let gen = knowzip_inference::generation_backends();
+            println!("\nThis build can run the embedding model on: {}", built.join(", "));
+            println!(
+                "This build can run answer models in-process: {}",
+                if !knowzip_inference::can_generate_in_process() { "no".to_string() } else if gen.is_empty() { "yes, on the processor only".to_string() } else { format!("yes, with {}", gen.join(", ")) }
+            );
         }
         Cmd::Models { dir, cmd } => models_cmd(dir, cmd)?,
         Cmd::Build { mut src, out, embed } => {
@@ -392,7 +425,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 None if src.len() == 2 && !src[1].exists() => src.pop().expect("two paths"),
                 None => return Err("say where to save the result: knowzip build SRC... -o OUT.zip".into()),
             };
-            let emb = embed.then(|| load_embedder(&cli.model_dir)).transpose()?;
+            let emb = embed.then(|| load_embedder(&cli.model_dir, cli.embed_accel.into())).transpose()?;
             let e = emb.as_ref().map(|e| e as &dyn Embedder);
             let stats = run_build(|opts, reg, cancel, prog| knowzip_indexer::build_from_selection(&src, &out, opts, reg, e, cancel, prog))?;
             report(&out, &stats);
@@ -417,7 +450,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             }
         }
         Cmd::Index { zip, out, embed, in_place } => {
-            let emb = embed.then(|| load_embedder(&cli.model_dir)).transpose()?;
+            let emb = embed.then(|| load_embedder(&cli.model_dir, cli.embed_accel.into())).transpose()?;
             let e = emb.as_ref().map(|e| e as &dyn Embedder);
             if in_place {
                 eprintln!("Updating {} in place (the original entries are not rewritten; a journal allows undoing a failed update).", zip.display());
@@ -444,7 +477,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 return Err("archive has no valid knowledge layer (run `knowzip index` first)".into());
             };
             let cat = Catalog::open_from_archive(&zip, &limits)?;
-            let embedder = manifest.embedding.is_some().then(|| load_embedder(&cli.model_dir)).transpose()?;
+            let embedder = manifest.embedding.is_some().then(|| load_embedder(&cli.model_dir, cli.embed_accel.into())).transpose()?;
             let searcher = match embedder.as_ref() {
                 Some(e) => Some(VectorSearcher::open(&zip, &limits, e)?),
                 None => None,
@@ -585,7 +618,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 return Err("archive has no embeddings; rebuild with --embed".into());
             }
             let lexical = mode == Mode::Keyword;
-            let embedder = (has_vectors && !lexical).then(|| load_embedder(&cli.model_dir)).transpose()?;
+            let embedder = (has_vectors && !lexical).then(|| load_embedder(&cli.model_dir, cli.embed_accel.into())).transpose()?;
             let searcher = match embedder.as_ref() {
                 Some(e) => Some(VectorSearcher::open(&zip, &limits, e)?),
                 None => None,

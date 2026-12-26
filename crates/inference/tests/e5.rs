@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use knowzip_inference::{E5Embedder, E5Options};
+use knowzip_inference::{E5Embedder, E5Options, EmbedAccel};
 use knowzip_knowledge::Embedder;
 
 fn model_dir() -> Option<PathBuf> {
@@ -111,9 +111,26 @@ fn core_ml_option_loads_and_gives_nearly_the_same_vectors() {
     let cache = std::env::temp_dir().join("kz-coreml-test-cache");
     let text = ["The quokka lives on Rottnest Island.", "Staff receive 27 days of annual leave."];
     let cpu = E5Embedder::load(&dir).unwrap().embed_passages(&text).unwrap();
-    let ml = E5Embedder::load_with(&dir, E5Options { coreml: true, coreml_cache: Some(cache), ..Default::default() }).unwrap().embed_passages(&text).unwrap();
+    let ml = E5Embedder::load_with(&dir, E5Options { accel: EmbedAccel::CoreMl, coreml_cache: Some(cache), ..Default::default() }).unwrap().embed_passages(&text).unwrap();
     for (a, b) in cpu.iter().zip(&ml) {
         let cos: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
         assert!(cos > 0.98, "Core ML vectors must stay close to the processor's (cosine {cos})");
     }
+}
+
+#[test]
+fn unavailable_hardware_falls_back_to_the_processor_and_says_so() {
+    let Some(dir) = model_dir() else { return eprintln!("skipped: embedding model not installed") };
+    for accel in EmbedAccel::ALL {
+        let e = E5Embedder::load_with(&dir, E5Options { accel, ..Default::default() }).expect("must load, falling back if needed");
+        let used = e.accelerator();
+        if accel.is_built_in() {
+            // built in: the hardware may or may not exist here, the answer must still be usable
+            assert!(used == accel || used == EmbedAccel::Cpu);
+        } else {
+            assert_eq!(used, EmbedAccel::Cpu, "{accel:?} is not built into this binary");
+        }
+        assert_eq!(e.embed_passages(&["hello world"]).unwrap()[0].len(), 384);
+    }
+    assert!(EmbedAccel::Cpu.is_built_in());
 }

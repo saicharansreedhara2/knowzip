@@ -31,3 +31,6 @@ serde_json = "1.0.157"
 llama = ["knowzip-inference/llama"]
 # Apple GPU acceleration for llama.cpp.
 metal = ["llama", "knowzip-inference/metal"]
+cuda = ["llama", "knowzip-inference/cuda"]
+vulkan = ["llama", "knowzip-inference/vulkan"]
+directml = ["knowzip-inference/directml"]

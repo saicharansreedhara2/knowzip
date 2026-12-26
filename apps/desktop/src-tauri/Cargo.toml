@@ -16,6 +16,11 @@ path = "src/main.rs"
 [features]
 # In-process llama.cpp generation (needs cmake and a C++ toolchain).
 llama = ["knowzip-inference/llama", "knowzip-cli/llama"]
+# NVIDIA GPUs (CUDA toolkit needed to build) and any Vulkan GPU (Vulkan SDK needed to build).
+cuda = ["llama", "knowzip-inference/cuda", "knowzip-cli/cuda"]
+vulkan = ["llama", "knowzip-inference/vulkan", "knowzip-cli/vulkan"]
+# Embedding model on Windows GPUs through DirectML.
+directml = ["knowzip-inference/directml"]
 # Apple GPU acceleration for llama.cpp.
 metal = ["llama", "knowzip-inference/metal", "knowzip-cli/metal"]
 

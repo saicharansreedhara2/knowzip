@@ -247,6 +247,12 @@ async fn cli_tool_set(enabled: bool) -> R<CliToolDto> {
 }
 
 #[tauri::command]
+async fn acceleration(app: State<'_, App>) -> R<AccelerationDto> {
+    let core = app.core.clone();
+    blocking(move || Ok(core.acceleration())).await
+}
+
+#[tauri::command]
 async fn unload_models(app: State<'_, App>) -> R<bool> {
     let core = app.core.clone();
     blocking(move || Ok(core.unload_models())).await
@@ -377,7 +383,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             pick_zip, pick_folder, pick_files, pick_folders, pick_gguf, pick_save, open_archive, close_archive, preview, search, build_index,
-            create_archive, plan_selection, cancel_work, build_index_in_place, estimate_build, recover_archive, resources, unload_models, finder_action_status, finder_action_set, cli_tool_status, cli_tool_set, take_pending_open, ask, cancel_ask, models, download_plan, download, cancel_download,
+            create_archive, plan_selection, cancel_work, build_index_in_place, estimate_build, recover_archive, resources, acceleration, unload_models, finder_action_status, finder_action_set, cli_tool_status, cli_tool_set, take_pending_open, ask, cancel_ask, models, download_plan, download, cancel_download,
             verify_model, use_model, remove_model, import_gguf, get_settings, set_settings, cache_info, clear_cache
         ])
         .build(tauri::generate_context!())

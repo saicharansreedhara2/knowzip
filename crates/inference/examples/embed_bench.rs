@@ -25,7 +25,7 @@ fn main() {
         }
     }
     texts.truncate(n);
-    let emb = E5Embedder::load_with(a[1].as_ref(), E5Options { threads, spin_wait: a[4] == "spin", coreml: std::env::var_os("KZ_COREML").is_some(), coreml_cache: Some(std::env::temp_dir().join("kz-coreml-cache")) }).unwrap();
+    let emb = E5Embedder::load_with(a[1].as_ref(), E5Options { threads, spin_wait: a[4] == "spin", accel: if std::env::var_os("KZ_COREML").is_some() { knowzip_inference::EmbedAccel::CoreMl } else { Default::default() }, coreml_cache: Some(std::env::temp_dir().join("kz-coreml-cache")) }).unwrap();
     let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
     emb.embed_passages(&refs[..4]).unwrap(); // warm up
     let t = Instant::now();

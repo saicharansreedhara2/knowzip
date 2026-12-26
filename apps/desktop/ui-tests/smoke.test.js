@@ -481,3 +481,27 @@ test('the knowzip command can be installed from Settings, with a PATH hint when 
   await win.click(win.$('#nav [data-screen="settings"]')); await tick(50);
   assert.equal(win.$('#cli-tool').hidden, true);
 });
+
+test('acceleration choices show what this build and computer can use, and save the choice', async () => {
+  const opt = (id, label, built_in, detected, selected, note) => ({ id, label, built_in, detected, selected, in_use: selected && id === 'cpu', note });
+  const ui = await boot({
+    acceleration: { in_process: true, generation_built: ['Metal'], generation_detected: ['Metal', 'Vulkan'], embedding: [
+      opt('cpu', 'Processor', true, true, true, 'Works everywhere. The default.'), opt('coreml', 'Apple Neural Engine and GPU (Core ML)', true, true, false, 'Measured: no faster with the current model.'),
+      opt('cuda', 'NVIDIA GPU (CUDA)', false, false, false, 'Needs an NVIDIA GPU.'), opt('directml', 'Windows GPU (DirectML)', false, false, false, 'Needs Windows.')] },
+    resources: { embedding_loaded: false, generation_loaded: false, power_source: 'mains', battery_percent: null, low_power_mode: false },
+    set_settings: (a) => a.settings,
+  });
+  await ui.click(ui.$('#nav [data-screen="settings"]')); await tick(80);
+  const sel = ui.$('#s-embed_accel');
+  assert.equal(sel.value, 'cpu');
+  const opts = [...sel.options].map((o) => [o.value, o.disabled]);
+  assert.deepEqual(opts, [['cpu', false], ['coreml', false], ['cuda', true], ['directml', true]], 'options this build or computer cannot use are disabled');
+  assert.match(sel.options[2].textContent, /not in this build/);
+  assert.match(ui.$('#accel').textContent, /Works everywhere/);
+  assert.match(ui.$('#accel').textContent, /Answers can use Metal/);
+  assert.match(ui.$('#accel').textContent, /also has Vulkan, which this build cannot use/);
+  sel.value = 'coreml'; sel.dispatchEvent(new ui.w.Event('change'));
+  assert.match(ui.$('#accel').textContent, /no faster with the current model/);
+  await ui.click(ui.byText('#screen-settings button', 'Save settings'));
+  assert.equal(ui.called('set_settings')[0][1].settings.embed_accel, 'coreml');
+});

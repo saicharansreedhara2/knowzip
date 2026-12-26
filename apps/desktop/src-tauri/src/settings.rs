@@ -48,6 +48,8 @@ pub struct Settings {
     pub gpu: Gpu,
     /// Build semantic search (embeddings) by default when indexing.
     pub embed_by_default: bool,
+    /// Hardware for the embedding model (falls back to the processor if unavailable).
+    pub embed_accel: knowzip_inference::EmbedAccel,
     /// Free the models from memory after this many idle minutes (0 = never).
     pub unload_after_minutes: u32,
     /// Index in Efficient mode while on battery power or in the system's low power mode.
@@ -70,6 +72,7 @@ impl Default for Settings {
             performance: Performance::Balanced,
             gpu: Gpu::Auto,
             embed_by_default: true,
+            embed_accel: knowzip_inference::EmbedAccel::Cpu,
             unload_after_minutes: 5,
             battery_aware: true,
             embed_per_sec: None,

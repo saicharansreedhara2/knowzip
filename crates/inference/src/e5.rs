@@ -28,6 +28,7 @@ pub struct E5Embedder {
     info: EmbeddingInfo,
     wants_token_type_ids: bool,
     batch_size: usize,
+    accel: EmbedAccel,
 }
 
 /// ONNX Runtime allows one environment per process, and a model that is freed
@@ -38,6 +39,35 @@ fn environment() -> Result<&'static ort::environment::Environment, E5Error> {
     ENV.get_or_init(|| ort::environment::init().with_name("knowzip").with_telemetry(false).build().map_err(|e| e.to_string()))
         .as_ref()
         .map_err(|e| E5Error::Load(e.clone()))
+}
+
+/// Attach the execution provider for `accel`. Providers that are not built into
+/// this binary are an error here, which the caller turns into a processor fallback.
+#[allow(unused_variables, unused_mut)]
+fn register(mut builder: ort::session::builder::SessionBuilder, accel: EmbedAccel, opts: &E5Options) -> Result<ort::session::builder::SessionBuilder, E5Error> {
+    let err = |e: &dyn std::fmt::Display| E5Error::Load(e.to_string());
+    match accel {
+        EmbedAccel::Cpu => Ok(builder),
+        #[cfg(target_os = "macos")]
+        EmbedAccel::CoreMl => {
+            use ort::ep::{coreml::ComputeUnits, CoreML};
+            let mut ep = CoreML::default().with_compute_units(ComputeUnits::All).with_static_input_shapes(false);
+            if let Some(dir) = &opts.coreml_cache {
+                std::fs::create_dir_all(dir).map_err(|e| err(&e))?;
+                ep = ep.with_model_cache_dir(dir.to_string_lossy());
+            }
+            builder.with_execution_providers([ep.build().error_on_failure()]).map_err(|e| err(&e))
+        }
+        #[cfg(feature = "ort-cuda")]
+        EmbedAccel::Cuda => builder.with_execution_providers([ort::ep::CUDA::default().build().error_on_failure()]).map_err(|e| err(&e)),
+        #[cfg(feature = "directml")]
+        EmbedAccel::DirectMl => {
+            // DirectML requires sequential execution and no memory pattern.
+            builder = builder.with_memory_pattern(false).map_err(|e| err(&e))?;
+            builder.with_execution_providers([ort::ep::DirectML::default().build().error_on_failure()]).map_err(|e| err(&e))
+        }
+        other => Err(E5Error::Load(format!("this build of KnowZIP does not include {}", other.label()))),
+    }
 }
 
 /// SHA-256 of a file, streamed (the model is over 100 MB; do not hold it in memory to hash it).
@@ -64,12 +94,50 @@ pub struct E5Options {
     /// Let idle worker threads spin-wait between operators. Off by default: measured,
     /// it was slower and used about 5x the CPU time (heat, battery) while waiting.
     pub spin_wait: bool,
-    /// Run on the Apple Neural Engine / GPU through Core ML (Macs only). Falls
-    /// back to the processor for anything Core ML cannot run, and is ignored
-    /// on other systems. Vectors differ very slightly from the processor's.
-    pub coreml: bool,
+    /// Where the model runs. Anything that cannot be used (not built in, no
+    /// GPU or driver) falls back to the processor, and `E5Embedder::accelerator`
+    /// reports what is really in use. Vectors differ very slightly from the processor's.
+    pub accel: EmbedAccel,
     /// Where Core ML keeps its compiled copy of the model, so it is compiled once.
     pub coreml_cache: Option<std::path::PathBuf>,
+}
+
+/// Hardware the embedding model can run on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EmbedAccel {
+    /// The processor: the default, works everywhere.
+    #[default]
+    Cpu,
+    /// Apple Neural Engine and GPU through Core ML (Macs).
+    CoreMl,
+    /// NVIDIA GPU through CUDA (builds with the `cuda` feature).
+    Cuda,
+    /// Any DirectX 12 GPU on Windows (builds with the `directml` feature).
+    DirectMl,
+}
+
+impl EmbedAccel {
+    pub const ALL: [EmbedAccel; 4] = [Self::Cpu, Self::CoreMl, Self::Cuda, Self::DirectMl];
+
+    /// Whether this build contains the code for it (not whether the hardware exists).
+    pub fn is_built_in(self) -> bool {
+        match self {
+            Self::Cpu => true,
+            Self::CoreMl => cfg!(target_os = "macos"),
+            Self::Cuda => cfg!(feature = "ort-cuda"),
+            Self::DirectMl => cfg!(feature = "directml"),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Cpu => "Processor",
+            Self::CoreMl => "Apple Neural Engine and GPU (Core ML)",
+            Self::Cuda => "NVIDIA GPU (CUDA)",
+            Self::DirectMl => "Windows GPU (DirectML)",
+        }
+    }
 }
 
 impl E5Embedder {
@@ -94,22 +162,21 @@ impl E5Embedder {
         let digest = sha256_file(&model).map_err(|e| E5Error::Load(e.to_string()))?;
         let env = environment()?;
         let load_err = |e: &dyn std::fmt::Display| E5Error::Load(e.to_string());
-        let mut builder = Session::builder(env).map_err(|e| load_err(&e))?;
-        if let Some(n) = opts.threads {
-            builder = builder.with_intra_threads(n.max(1)).map_err(|e| load_err(&e))?;
-        }
-        builder = builder.with_intra_op_spinning(opts.spin_wait).map_err(|e| load_err(&e))?;
-        #[cfg(target_os = "macos")]
-        if opts.coreml {
-            use ort::ep::{coreml::ComputeUnits, CoreML};
-            let mut ep = CoreML::default().with_compute_units(ComputeUnits::All).with_static_input_shapes(false);
-            if let Some(dir) = &opts.coreml_cache {
-                std::fs::create_dir_all(dir).map_err(|e| load_err(&e))?;
-                ep = ep.with_model_cache_dir(dir.to_string_lossy());
+        // Try the requested hardware first and fall back to the processor if it cannot be used.
+        let build = |accel: EmbedAccel| -> Result<Session, E5Error> {
+            let mut builder = Session::builder(env).map_err(|e| load_err(&e))?;
+            if let Some(n) = opts.threads {
+                builder = builder.with_intra_threads(n.max(1)).map_err(|e| load_err(&e))?;
             }
-            builder = builder.with_execution_providers([ep.build()]).map_err(|e| load_err(&e))?;
-        }
-        let session = builder.commit_from_file(&model).map_err(|e| load_err(&e))?;
+            builder = builder.with_intra_op_spinning(opts.spin_wait).map_err(|e| load_err(&e))?;
+            builder = register(builder, accel, &opts)?;
+            builder.commit_from_file(&model).map_err(|e| load_err(&e))
+        };
+        let (session, used) = match build(opts.accel) {
+            Ok(s) => (s, opts.accel),
+            Err(_) if opts.accel != EmbedAccel::Cpu => (build(EmbedAccel::Cpu)?, EmbedAccel::Cpu),
+            Err(e) => return Err(e),
+        };
         let wants_token_type_ids = session.inputs().iter().any(|i| i.name() == "token_type_ids");
 
         let mut tokenizer = Tokenizer::from_file(tok).map_err(|e| E5Error::Load(e.to_string()))?;
@@ -130,7 +197,13 @@ impl E5Embedder {
             },
             wants_token_type_ids,
             batch_size: 1,
+            accel: used,
         })
+    }
+
+    /// The hardware the model actually runs on (the processor if the requested one was unavailable).
+    pub fn accelerator(&self) -> EmbedAccel {
+        self.accel
     }
 
     /// Texts per forward pass. Default 1: this int8 model quantizes

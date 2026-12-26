@@ -16,7 +16,7 @@ use knowzip_archive::{inspect, read_entry, read_entry_prefix, Limits};
 use knowzip_extractor::Registry;
 use knowzip_hardware_detection as hwd;
 use knowzip_indexer::{build_from_selection, index_existing_zip, BuildOptions, Progress, Stage};
-use knowzip_inference::{E5Embedder, HttpGenerator};
+use knowzip_inference::{E5Embedder, EmbedAccel, HttpGenerator};
 use knowzip_knowledge::{Catalog, Embedder, Generator, Manifest, VectorStore, MANIFEST_PATH, VECTORS_PATH};
 use knowzip_model_manager as mm;
 use knowzip_retrieval::{fts_search, hybrid_search_weighted, route, Hit, VectorSearcher, FOUND_KEYWORD, FOUND_PARAGRAPH, FOUND_VECTOR};
@@ -72,7 +72,7 @@ pub struct Core {
     settings: Mutex<Settings>,
     session: Mutex<Option<Arc<Session>>>,
     /// The loaded embedding model and the performance mode it was loaded for.
-    embedder: Mutex<Option<(Performance, Arc<E5Embedder>)>>,
+    embedder: Mutex<Option<((Performance, EmbedAccel), Arc<E5Embedder>)>>,
     native: Mutex<Option<(PathBuf, Arc<dyn Generator>)>>,
     /// When a model was last used, and how many jobs are running right now.
     last_used: Mutex<Instant>,
@@ -148,6 +148,7 @@ impl Core {
         let new = new.sanitized();
         let old_dir = self.model_root();
         let old_perf = self.settings().performance;
+        let old_accel = self.settings().embed_accel;
         *self.settings.lock().unwrap() = new.clone();
         new.save(&self.dir).map_err(err)?;
         if self.model_root() != old_dir {
@@ -155,7 +156,7 @@ impl Core {
             *self.embedder.lock().unwrap() = None;
             *self.native.lock().unwrap() = None;
         }
-        if new.performance != old_perf {
+        if new.performance != old_perf || new.embed_accel != old_accel {
             *self.embedder.lock().unwrap() = None; // reloads with the new thread count when next needed
         }
         Ok(new)
@@ -193,6 +194,39 @@ impl Core {
         let a = self.embedder.lock().unwrap().take().is_some();
         let b = self.native.lock().unwrap().take().is_some();
         a || b
+    }
+
+    /// What hardware the models can use: what this build contains, and what the computer has.
+    pub fn acceleration(&self) -> AccelerationDto {
+        let hw = hwd::detect(&self.model_root());
+        let has = |a: hwd::Accelerator| hw.accelerators.contains(&a);
+        let in_use = self.embedder.lock().unwrap().as_ref().map(|(_, e)| e.accelerator());
+        let selected = self.settings().embed_accel;
+        let embedding = EmbedAccel::ALL
+            .iter()
+            .map(|&a| {
+                let detected = match a {
+                    EmbedAccel::Cpu => true,
+                    EmbedAccel::CoreMl => has(hwd::Accelerator::CoreMl),
+                    EmbedAccel::Cuda => has(hwd::Accelerator::Cuda),
+                    EmbedAccel::DirectMl => has(hwd::Accelerator::DirectMl),
+                };
+                let note = match a {
+                    EmbedAccel::Cpu => "Works everywhere. The default.".to_string(),
+                    EmbedAccel::CoreMl => "Measured on an M1 with the current model: no faster than the processor, because the model is 8-bit. It may help with a larger model.".to_string(),
+                    EmbedAccel::Cuda => "Needs an NVIDIA GPU and a CUDA build of KnowZIP. Not yet tested on real hardware.".to_string(),
+                    EmbedAccel::DirectMl => "Needs Windows and a DirectML build of KnowZIP. Not yet tested on real hardware.".to_string(),
+                };
+                AccelOptionDto { id: serde_json::to_value(a).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default(), label: a.label().into(), built_in: a.is_built_in(), detected, selected: a == selected, in_use: Some(a) == in_use, note }
+            })
+            .collect();
+        let name = |a: &hwd::Accelerator| format!("{a:?}");
+        AccelerationDto {
+            embedding,
+            generation_built: knowzip_inference::generation_backends().into_iter().map(String::from).collect(),
+            generation_detected: hw.accelerators.iter().filter(|a| matches!(a, hwd::Accelerator::Metal | hwd::Accelerator::Cuda | hwd::Accelerator::Vulkan)).map(name).collect(),
+            in_process: knowzip_inference::can_generate_in_process(),
+        }
     }
 
     pub fn resources(&self) -> ResourcesDto {
@@ -403,8 +437,9 @@ impl Core {
 
     /// An embedder loaded for exactly `mode` (reloaded if it was loaded for another).
     fn ensure_embedder(&self, mode: Performance) -> Result<Arc<E5Embedder>, String> {
+        let accel = self.settings().embed_accel;
         if let Some((m, e)) = self.embedder.lock().unwrap().clone() {
-            if m == mode {
+            if m == (mode, accel) {
                 self.touch();
                 return Ok(e);
             }
@@ -415,8 +450,9 @@ impl Core {
         if !matches!(store.status(entry), mm::Status::Installed | mm::Status::Present) {
             return Err("the embedding model is not installed (open Models and install \"multilingual-e5-small\").".into());
         }
-        let e = Arc::new(E5Embedder::load_with(&store.model_dir(EMBEDDING_ID), Settings::embed_options(mode)).map_err(err)?);
-        *self.embedder.lock().unwrap() = Some((mode, e.clone()));
+        let opts = knowzip_inference::E5Options { accel, coreml_cache: Some(self.dir.join("coreml-cache")), ..Settings::embed_options(mode) };
+        let e = Arc::new(E5Embedder::load_with(&store.model_dir(EMBEDDING_ID), opts).map_err(err)?);
+        *self.embedder.lock().unwrap() = Some(((mode, accel), e.clone()));
         self.touch();
         Ok(e)
     }

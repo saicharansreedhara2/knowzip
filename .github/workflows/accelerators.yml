@@ -1,0 +1,60 @@
+name: accelerator builds
+
+# Compile checks for the GPU builds. They prove the code builds with each
+# backend's toolchain; no runner has a GPU, so nothing here proves it runs
+# on real hardware. Failures do not block merges until each build has been
+# confirmed to work once by hand (then remove `continue-on-error`).
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths: ["crates/inference/**", "apps/**", ".github/workflows/accelerators.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  metal:
+    name: Metal (macOS)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p knowzip-cli --features metal
+
+  vulkan-linux:
+    name: Vulkan (Linux)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y cmake libvulkan-dev glslc
+      - run: cargo build -p knowzip-cli --features vulkan
+
+  cuda-linux:
+    name: CUDA (Linux)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    container: nvidia/cuda:12.6.2-devel-ubuntu22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: apt-get update && apt-get install -y curl build-essential cmake pkg-config libssl-dev
+      - run: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+      - run: . "$HOME/.cargo/env" && cargo build -p knowzip-cli --features cuda
+
+  directml-windows:
+    name: DirectML (Windows)
+    runs-on: windows-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p knowzip-cli --features directml

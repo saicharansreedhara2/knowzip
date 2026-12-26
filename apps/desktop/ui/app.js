@@ -651,6 +651,7 @@ async function renderSettings() {
     field('Processor use', sel('performance', [['efficient', 'Efficient (quiet: one core while indexing)'], ['balanced', 'Balanced (two cores while indexing)'], ['maximum', 'Maximum (all cores)']]), 'Applies to building indexes and to answers. Spinning idle threads are always off, because they only wasted battery.'),
     h('div', { class: 'field row' }, h('input', { type: 'checkbox', id: 's-battery_aware', checked: s.battery_aware }), h('label', { for: 's-battery_aware', style: null }, 'Use one processor core for indexing while on battery power or in low power mode')),
     field('Free models from memory after (minutes without use)', num('unload_after_minutes', 0, 720), '0 keeps the models loaded until you quit. They reload automatically the next time they are needed.'),
+    h('div', { class: 'field', id: 'accel' }),
     h('div', { class: 'field', id: 'resources' }),
     field('Graphics processor', sel('gpu', [['auto', 'Use it when available (Metal on Mac)'], ['cpuonly', 'Processor only']]), 'The Apple Neural Engine is not used yet.'),
     field('Passages shown to the model', num('max_sources', 1, 8), 'Three worked best with small models: more passages made answers slower without making them more accurate.'),
@@ -662,7 +663,7 @@ async function renderSettings() {
     const v = (id) => $('#s-' + id);
     const next = { ...s, backend: v('backend').value, ollama_model: v('ollama_model').value, ollama_endpoint: v('ollama_endpoint').value, performance: v('performance').value, gpu: v('gpu').value,
       max_sources: +v('max_sources').value, context_tokens: +v('context_tokens').value, max_answer_tokens: +v('max_answer_tokens').value, embed_by_default: v('embed_by_default').checked,
-      battery_aware: v('battery_aware').checked, unload_after_minutes: +v('unload_after_minutes').value };
+      embed_accel: v('embed_accel') ? v('embed_accel').value : s.embed_accel, battery_aware: v('battery_aware').checked, unload_after_minutes: +v('unload_after_minutes').value };
     try { S.settings = await call('set_settings', { settings: next }); S.models = null; toast('Saved.'); renderSettings(); } catch {}
   }
   root.append(form);
@@ -677,6 +678,28 @@ async function renderSettings() {
     } catch { /* toast shown */ }
   };
   drawResources();
+  const drawAccel = async () => {
+    const box = $('#accel'); if (!box) return;
+    try {
+      const a = await call('acceleration');
+      const usable = (o) => o.built_in && o.detected;
+      const sel = h('select', { id: 's-embed_accel' }, a.embedding.map((o) => h('option', { value: o.id, selected: o.selected, disabled: !usable(o) && !o.selected },
+        o.label + (!o.built_in ? ' (not in this build)' : !o.detected ? ' (not found on this computer)' : ''))));
+      const active = a.embedding.find((o) => o.in_use);
+      const picked = () => a.embedding.find((o) => o.id === sel.value);
+      const note = h('div', { class: 'hint' });
+      const showNote = () => { const o = picked(); note.textContent = o ? o.note : ''; };
+      sel.addEventListener('change', showNote); showNote();
+      const gen = a.in_process
+        ? (a.generation_built.length ? `Answers can use ${a.generation_built.join(' and ')} in this build.` : 'Answers run on the processor in this build.')
+        : 'This build does not run answer models itself.';
+      const missing = a.generation_detected.filter((d) => !a.generation_built.includes(d));
+      clear(box).append(h('label', { for: 's-embed_accel' }, 'Search by meaning runs on'), sel, note,
+        active && active.id !== sel.value ? h('div', { class: 'hint' }, `Currently loaded on: ${active.label}. A change applies the next time the model loads.`) : null,
+        h('div', { class: 'hint' }, gen + (missing.length ? ` This computer also has ${missing.join(' and ')}, which this build cannot use: a build made for it is needed.` : '') + ' Anything unavailable falls back to the processor.'));
+    } catch { /* toast shown */ }
+  };
+  drawAccel();
 
   const finderBox = h('div', { class: 'card', id: 'finder-action' });
   root.append(finderBox);

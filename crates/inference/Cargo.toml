@@ -10,6 +10,7 @@ sha2 = "0.11.3"
 knowzip-knowledge = { version = "0.1.0", path = "../knowledge" }
 llama-cpp-2 = { version = "=0.1.161", optional = true }
 ort = "2.0.0-rc.15"
+serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 thiserror = "2.0.24"
 tokenizers = "0.23.2"
@@ -20,6 +21,13 @@ ureq = { version = "3.6.0", features = ["json"] }
 llama = ["dep:llama-cpp-2"]
 # Apple GPU acceleration for llama.cpp.
 metal = ["llama", "llama-cpp-2/metal"]
+# NVIDIA GPUs: needs the CUDA toolkit to build and the CUDA runtime on the computer that runs it.
+cuda = ["llama", "llama-cpp-2/cuda", "ort-cuda"]
+# Any GPU with a Vulkan driver (Windows, Linux): needs the Vulkan SDK and glslc to build.
+vulkan = ["llama", "llama-cpp-2/vulkan"]
+# Embedding model only: ONNX Runtime's CUDA / DirectML providers (Windows DirectML needs Windows 10+).
+ort-cuda = ["ort/cuda"]
+directml = ["ort/directml"]
 
 # Core ML execution provider (Apple Neural Engine / GPU), an opt-in speed-up on Macs.
 [target.'cfg(target_os = "macos")'.dependencies]

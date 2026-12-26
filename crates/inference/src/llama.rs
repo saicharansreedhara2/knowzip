@@ -35,7 +35,7 @@ fn backend() -> Result<&'static LlamaBackend, GenerateError> {
 pub struct LlamaOptions {
     /// Largest context window to allocate (prompt + answer), in tokens.
     pub max_context: u32,
-    /// Layers to offload to the GPU (Metal builds); 0 keeps everything on the CPU.
+    /// Layers to offload to the GPU (Metal, CUDA or Vulkan builds); 0 keeps everything on the CPU.
     pub gpu_layers: u32,
     pub threads: i32,
 }
@@ -44,7 +44,7 @@ impl Default for LlamaOptions {
     fn default() -> Self {
         Self {
             max_context: 4096,
-            gpu_layers: if cfg!(feature = "metal") { 999 } else { 0 },
+            gpu_layers: if cfg!(any(feature = "metal", feature = "cuda", feature = "vulkan")) { 999 } else { 0 },
             threads: std::thread::available_parallelism().map_or(4, |n| (n.get() / 2).max(2)) as i32,
         }
     }

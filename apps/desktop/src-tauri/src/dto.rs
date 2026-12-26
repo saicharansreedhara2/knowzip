@@ -289,3 +289,29 @@ pub struct CliToolDto {
     /// A line to add to the shell start-up file when the link is not in a folder searched by default.
     pub path_hint: Option<String>,
 }
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AccelOptionDto {
+    pub id: String,
+    pub label: String,
+    /// This build contains the code for it.
+    pub built_in: bool,
+    /// This computer appears to have the hardware.
+    pub detected: bool,
+    pub selected: bool,
+    /// The loaded embedding model is running on it right now.
+    pub in_use: bool,
+    pub note: String,
+}
+
+/// Which hardware can run the models.
+#[derive(Debug, Clone, Serialize)]
+pub struct AccelerationDto {
+    pub embedding: Vec<AccelOptionDto>,
+    /// GPU backends compiled into this build for answers.
+    pub generation_built: Vec<String>,
+    /// GPU backends this computer seems to have.
+    pub generation_detected: Vec<String>,
+    /// This build can run answer models itself at all.
+    pub in_process: bool,
+}

@@ -494,3 +494,25 @@ fn a_selection_of_files_and_folders_is_previewed_and_built_with_that_exact_layou
     // never overwrites an existing result
     assert!(c.create_archive(&sources, &out, false, &mut |_| {}, &nocancel()).is_err());
 }
+
+#[test]
+fn acceleration_overview_lists_what_is_built_in_and_the_selection() {
+    let d = tempdir().unwrap();
+    let c = core_in(d.path());
+    let a = c.acceleration();
+    assert_eq!(a.embedding.len(), 4);
+    let cpu = a.embedding.iter().find(|o| o.id == "cpu").unwrap();
+    assert!(cpu.built_in && cpu.detected && cpu.selected);
+    assert!(a.embedding.iter().filter(|o| o.selected).count() == 1);
+    // ids are the lowercase names the settings file and the CLI use
+    let ids: Vec<&str> = a.embedding.iter().map(|o| o.id.as_str()).collect();
+    assert_eq!(ids, ["cpu", "coreml", "cuda", "directml"]);
+    assert!(!a.embedding.iter().find(|o| o.id == "directml").unwrap().built_in || cfg!(feature = "directml"));
+    // choosing hardware the build lacks is stored, and the model still loads on the processor
+    let mut s = c.settings();
+    s.embed_accel = knowzip_inference::EmbedAccel::Cuda;
+    c.update_settings(s).unwrap();
+    assert!(c.acceleration().embedding.iter().find(|o| o.id == "cuda").unwrap().selected);
+    let reloaded = Settings::load(&d.path().join("config"));
+    assert_eq!(reloaded.embed_accel, knowzip_inference::EmbedAccel::Cuda);
+}
