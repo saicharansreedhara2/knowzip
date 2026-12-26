@@ -723,3 +723,90 @@ test('a place and name are suggested next to the originals, so one click is enou
   await ui.click(ui.$('#go'));
   assert.deepEqual(ui.called('create_archive')[0][1], { sources: ['/Users/me/Docs'], target: '/Users/me/Desktop/mine.zip', embed: true });
 });
+
+// ------------------------------------------------------- Ask: choosing the ZIP
+const zipDto = (path, status = 'ready') => ({ ...archive(status), path, name: path.split('/').pop() });
+const askHandlers = (extra = {}) => ({
+  get_settings: { ...SETTINGS, recent: ['/z/A.zip', '/z/B.zip', '/other/B.zip'] },
+  open_archive: (a) => zipDto(a.path), pick_zip: '/z/C.zip',
+  ask: (a) => answer({ question: a.question, text: `Answer to: ${a.question} [S1]` }), ...extra,
+});
+const gotoAsk = async (ui, path = '/z/A.zip') => { await ui.click(ui.byText('#screen-home button', path.split('/').pop())); ui.$('#nav [data-screen="ask"]').click(); await tick(60); };
+const askQuestion = async (ui, q) => { const t = ui.$('#question'); t.value = q; await ui.click(ui.$('#send')); await tick(80); };
+
+test('the Ask screen says which ZIP it is about and lets you pick another, with same-named ZIPs told apart', async () => {
+  const ui = await boot(askHandlers());
+  await ui.click(ui.byText('#screen-home button', 'A.zip')); ui.$('#nav [data-screen="ask"]').click(); await tick(60);
+  const sel = ui.$('#ask-zip');
+  assert.equal(sel.value, '/z/A.zip');
+  assert.equal(sel.getAttribute('aria-label'), 'ZIP to ask about');
+  assert.match(ui.$('#screen-ask').textContent, /Searchable/);
+  const labels = [...sel.options].map((o) => o.textContent);
+  assert.deepEqual(labels, ['A.zip', 'B.zip (z)', 'B.zip (other)', 'Open another ZIP…'], 'same file names show their folder');
+  assert.match(ui.$('#screen-ask').textContent, /Each ZIP keeps its own conversation/);
+  assert.match(ui.$('#question').getAttribute('aria-label'), /about A\.zip/);
+});
+
+test('switching ZIPs keeps each one\'s conversation, and says what changed', async () => {
+  const ui = await boot(askHandlers());
+  await gotoAsk(ui, '/z/A.zip');
+  await askQuestion(ui, 'first question for A');
+  assert.match(ui.$('#thread').textContent, /first question for A/);
+  const sel = ui.$('#ask-zip'); sel.value = '/z/B.zip'; sel.dispatchEvent(new ui.w.Event('change')); await tick(120);
+  assert.deepEqual(ui.called('open_archive').map((c) => c[1].path), ['/z/A.zip', '/z/B.zip']);
+  assert.equal(ui.$('#ask-zip').value, '/z/B.zip');
+  assert.doesNotMatch(ui.$('#thread').textContent, /first question for A/, 'B starts with a clean conversation');
+  assert.match(ui.$('#toast').textContent, /Now asking about B\.zip/);
+  assert.equal(ui.w.document.activeElement.id, 'ask-zip', 'focus stays on the picker');
+  await askQuestion(ui, 'question for B');
+  assert.match(ui.$('#ask-zip').options[1].textContent, /\(1 question\)/, 'the picker shows which ZIPs have a conversation');
+  const back = ui.$('#ask-zip'); back.value = '/z/A.zip'; back.dispatchEvent(new ui.w.Event('change')); await tick(120);
+  assert.match(ui.$('#thread').textContent, /first question for A/, 'A\'s conversation is back');
+  assert.doesNotMatch(ui.$('#thread').textContent, /question for B/);
+  assert.equal(ui.called('ask').length, 2);
+});
+
+test('Open another ZIP from the picker, and a failure to open leaves things as they were', async () => {
+  let failC = false;
+  const ui = await boot(askHandlers({ open_archive: (a) => { if (a.path === '/z/C.zip' && failC) throw 'cannot open this ZIP: damaged'; return zipDto(a.path); } }));
+  await gotoAsk(ui, '/z/A.zip');
+  let sel = ui.$('#ask-zip'); sel.value = '__open__'; sel.dispatchEvent(new ui.w.Event('change')); await tick(120);
+  assert.equal(ui.called('pick_zip').length, 1);
+  assert.equal(ui.$('#ask-zip').value, '/z/C.zip', 'the newly opened ZIP is now the selected one');
+  failC = true;
+  sel = ui.$('#ask-zip'); sel.value = '/z/A.zip'; sel.dispatchEvent(new ui.w.Event('change')); await tick(100);
+  failC = true;
+  const bad = await boot(askHandlers({ open_archive: (a) => { if (a.path === '/z/B.zip') throw 'cannot open this ZIP: damaged'; return zipDto(a.path); } }));
+  await gotoAsk(bad, '/z/A.zip');
+  const s2 = bad.$('#ask-zip'); s2.value = '/z/B.zip'; s2.dispatchEvent(new bad.w.Event('change')); await tick(120);
+  assert.equal(bad.$('#ask-zip').value, '/z/A.zip', 'still on the ZIP that works');
+  assert.match(bad.$('#toast [role="alert"]').textContent, /damaged/);
+  await askQuestion(bad, 'still works');
+  assert.match(bad.$('#thread').textContent, /still works/);
+});
+
+test('the picker is locked while a question is being answered, and a conversation can be cleared', async () => {
+  let release;
+  const ui = await boot(askHandlers({ ask: () => new Promise((r) => { release = () => r(answer()); }) }));
+  await gotoAsk(ui, '/z/A.zip');
+  assert.equal(ui.$('#clear-thread'), null, 'nothing to clear yet');
+  ui.$('#question').value = 'slow one'; await ui.click(ui.$('#send')); await tick(30);
+  assert.equal(ui.$('#ask-zip').disabled, true, 'cannot switch mid-answer');
+  release(); await tick(80);
+  assert.equal(ui.$('#ask-zip').disabled, false);
+  await ui.click(ui.$('#clear-thread'));
+  assert.doesNotMatch(ui.$('#thread').textContent, /slow one/);
+  assert.match(ui.$('#thread').textContent, /Ask a question in plain language/);
+  assert.equal(ui.$('#clear-thread'), null);
+});
+
+test('with no ZIP open, Ask still offers the recent ones; an unindexed ZIP explains itself', async () => {
+  const ui = await boot(askHandlers({ open_archive: (a) => zipDto(a.path, a.path === '/z/B.zip' ? 'none' : 'ready') }));
+  ui.$('#nav [data-screen="ask"]').click(); await tick(60);
+  assert.match(ui.$('#screen-ask').textContent, /Choose a ZIP above/);
+  const sel = ui.$('#ask-zip'); assert.equal(sel.value, '');
+  sel.value = '/z/B.zip'; sel.dispatchEvent(new ui.w.Event('change')); await tick(120);
+  assert.match(ui.$('#screen-ask').textContent, /needs a search index/);
+  assert.match(ui.$('#screen-ask').textContent, /Not indexed/);
+  assert.equal(ui.$('#ask-zip').value, '/z/B.zip', 'the picker stays so another ZIP can be chosen');
+});

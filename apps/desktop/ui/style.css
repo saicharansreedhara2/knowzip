@@ -97,3 +97,7 @@ body.dragging::after { content: "Drop to open a ZIP, or to create a new KnowZIP 
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 h1:focus { outline: none; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; scroll-behavior: auto !important; } }
+
+.zip-picker { margin: 4px 0 14px; }
+.zip-picker label { margin-bottom: 4px; }
+.zip-picker select { min-width: 260px; max-width: 100%; }

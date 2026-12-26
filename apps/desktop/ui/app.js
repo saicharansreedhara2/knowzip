@@ -76,7 +76,16 @@ function confirmDialog({ title, body, ok = 'OK', cancel = 'Cancel', danger = fal
 const S = {
   screen: 'home', archive: null, selected: null, thread: [], asking: false,
   models: null, settings: null, working: false, preview: null, build: null,
+  // Each ZIP keeps its own conversation while the app is open (in memory only; nothing is saved to disk).
+  threads: {}, switching: false,
 };
+/** Make `dto` the current ZIP and bring back its own conversation. */
+function useArchive(dto, { fresh = false } = {}) {
+  S.archive = dto;
+  if (fresh || !S.threads[dto.path]) S.threads[dto.path] = [];
+  S.thread = S.threads[dto.path];
+  S.selected = null; S.preview = null;
+}
 
 /** After a screen change, put keyboard and screen-reader focus on the new screen's heading so it is announced. */
 function focusHeading(name) {
@@ -143,14 +152,14 @@ async function openZip() {
   if (p) loadArchive(p);
 }
 
-async function loadArchive(path) {
+async function loadArchive(path, { stay = false } = {}) {
   try {
-    S.archive = await invoke('open_archive', { path });
-    S.selected = null; S.preview = null; S.thread = [];
-    show('archive');
+    useArchive(await invoke('open_archive', { path }));
+    show(stay ? S.screen : 'archive');
+    return true;
   } catch (e) {
     const msg = String(e);
-    if (msg.startsWith('[needs-recovery]')) return recoverFlow(path, msg.replace('[needs-recovery] ', ''));
+    if (msg.startsWith('[needs-recovery]')) { recoverFlow(path, msg.replace('[needs-recovery] ', '')); return false; }
     toast(msg, true);
   }
 }
@@ -193,8 +202,7 @@ async function runBuild(job) {
   const pv = progressView(); root.append(pv.wrap);
   const un = await listen('index-progress', (e) => pv.update(e.payload));
   try {
-    S.archive = await job();
-    S.thread = []; S.selected = null; S.preview = null;
+    useArchive(await job(), { fresh: true }); // a new or rebuilt index: older answers no longer apply
     toast('Done. You can now search and ask questions.');
   } catch { /* shown */ }
   finally { un(); S.working = false; renderArchive(); }
@@ -476,29 +484,80 @@ async function extractFlow(only) {
 
 // ---------------------------------------------------------------------- ask
 let streamEl = null, unToken = null, unStatus = null, statusEl = null;
+/** Names of ZIPs the picker offers: the open one first, then recent ones. Same names get their folder added. */
+function askChoices() {
+  const seen = new Set(); const paths = [];
+  for (const p of [S.archive && S.archive.path, ...((S.settings && S.settings.recent) || [])]) if (p && !seen.has(p)) { seen.add(p); paths.push(p); }
+  const base = (p) => p.split(/[\\/]/).pop();
+  const counts = {}; for (const p of paths) counts[base(p)] = (counts[base(p)] || 0) + 1;
+  return paths.map((p) => {
+    const parts = p.split(/[\\/]/).filter(Boolean);
+    return { path: p, label: counts[base(p)] > 1 ? `${base(p)} (${parts.slice(-2, -1)[0] || ''})` : base(p), asked: (S.threads[p] || []).length };
+  });
+}
+
+/** The "which ZIP am I asking about" control at the top of Ask. */
+function zipPicker() {
+  const a = S.archive;
+  const choices = askChoices();
+  const sel = h('select', { id: 'ask-zip', 'aria-label': 'ZIP to ask about', disabled: S.asking || S.switching },
+    choices.map((c) => h('option', { value: c.path, selected: !!a && c.path === a.path }, c.label + (c.asked ? ` (${plural(c.asked, 'question', 'questions')})` : ''))),
+    h('option', { value: '__open__' }, 'Open another ZIP…'));
+  if (!a) { sel.insertBefore(h('option', { value: '', disabled: true }, 'Choose a ZIP…'), sel.firstChild); sel.selectedIndex = 0; }
+  sel.addEventListener('change', async () => {
+    const v = sel.value;
+    if (v === '__open__') { sel.value = a ? a.path : ''; const p = await call('pick_zip'); if (p) switchAsk(p); return; }
+    if (!a || v !== a.path) switchAsk(v);
+  });
+  const status = a ? h('span', { class: 'badge ' + (a.knowledge.status === 'ready' ? 'good' : 'warn') }, a.knowledge.status === 'ready' ? 'Searchable' : 'Not indexed') : null;
+  return h('div', { class: 'zip-picker' },
+    h('label', { for: 'ask-zip' }, 'ZIP to ask about'),
+    h('div', { class: 'row' }, sel, status, S.switching ? h('span', { class: 'small muted', role: 'status' }, 'Opening…') : null,
+      S.thread.length && !S.asking ? h('button', { class: 'link', id: 'clear-thread', onclick: () => { S.thread.length = 0; renderAsk(); } }, 'Clear this conversation') : null),
+    h('div', { class: 'hint small muted' }, choices.length > 1 || !a ? 'Each ZIP keeps its own conversation until you quit KnowZIP.' : 'Open other ZIPs from here; each keeps its own conversation until you quit KnowZIP.'));
+}
+
+/** Switch the ZIP Ask is about, keeping the conversation of the one we leave. */
+async function switchAsk(path) {
+  if (S.asking || S.switching) return;
+  S.switching = true; renderAsk();
+  try {
+    const ok = await loadArchive(path, { stay: true });
+    if (ok) toast(`Now asking about ${S.archive.name}.`);
+    S.settings = await call('get_settings').catch(() => S.settings);
+  } finally { S.switching = false; renderAsk(); $('#ask-zip')?.focus(); }
+}
+
 function renderAsk() {
   const root = clear($('#screen-ask'));
   root.append(h('h1', { id: 'h-ask' }, 'Ask'));
   const a = S.archive;
-  if (!a) { root.append(h('div', { class: 'empty' }, h('p', {}, 'Open a ZIP to ask questions about it.'), h('button', { class: 'btn primary', onclick: openZip }, 'Open a ZIP…'))); return; }
+  root.append(zipPicker());
+  if (!a) { root.append(h('div', { class: 'empty' }, h('p', {}, 'Choose a ZIP above, or open one, to ask questions about it.'), h('button', { class: 'btn primary', onclick: openZip }, 'Open a ZIP…'))); return; }
   if (a.knowledge.status !== 'ready') {
     root.append(h('div', { class: 'banner warn' }, 'This ZIP needs a search index before you can ask questions. ', h('button', { class: 'link', onclick: () => show('archive') }, 'Build one')));
     return;
   }
-  root.append(h('p', { class: 'sub' }, `Asking about ${a.name}. Answers are checked against the files, and each source can be opened.`));
+  root.append(h('p', { class: 'sub' }, `${plural(a.knowledge.documents, 'document', 'documents')} indexed. Answers are checked against the files, and each source can be opened.`));
   const thread = h('div', { class: 'thread', id: 'thread', 'aria-live': 'polite' });
   root.append(thread);
   for (const t of S.thread) drawTurn(thread, t);
   if (!S.thread.length) thread.append(h('div', { class: 'empty' }, 'Ask a question in plain language, for example “How many days of leave do staff get?”.'));
 
-  const ta = h('textarea', { id: 'question', rows: 2, placeholder: S.thread.length ? 'Ask a follow-up question…' : 'Type your question…', 'aria-label': 'Your question' });
+  const ta = h('textarea', { id: 'question', rows: 2, placeholder: S.thread.length ? 'Ask a follow-up question…' : 'Type your question…', 'aria-label': `Your question about ${a.name}` });
   const send = h('button', { class: 'btn primary', id: 'send', onclick: () => submit(ta) }, 'Ask');
   const stop = h('button', { class: 'btn', id: 'stop', hidden: true, onclick: cancelAsk }, 'Stop');
   ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(ta); } });
   root.append(h('div', { class: 'askbar' }, ta, h('div', { class: 'row spread', style: null }, h('span', { class: 'small muted' }, 'Enter to ask · Shift+Enter for a new line · Esc to stop'), h('span', { class: 'row' }, stop, send))));
   setBusy(S.asking);
 }
+/** Redraw the ZIP picker (its question counts and buttons change as answers arrive). */
+function refreshPicker() {
+  const old = $('.zip-picker');
+  if (old && S.screen === 'ask') old.replaceWith(zipPicker());
+}
 function setBusy(b) {
+  refreshPicker();
   const send = $('#send'), stop = $('#stop');
   if (send) send.disabled = b; if (stop) stop.hidden = !b;
 }
