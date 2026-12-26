@@ -72,12 +72,15 @@ pub struct Core {
     settings: Mutex<Settings>,
     session: Mutex<Option<Arc<Session>>>,
     /// The loaded embedding model and the performance mode it was loaded for.
-    embedder: Mutex<Option<((Performance, EmbedAccel), Arc<E5Embedder>)>>,
+    embedder: Mutex<Option<LoadedEmbedder>>,
     native: Mutex<Option<(PathBuf, Arc<dyn Generator>)>>,
     /// When a model was last used, and how many jobs are running right now.
     last_used: Mutex<Instant>,
     busy: AtomicUsize,
 }
+
+/// The loaded embedding model with the mode and hardware it was loaded for.
+type LoadedEmbedder = ((Performance, EmbedAccel), Arc<E5Embedder>);
 
 /// Marks a long job as running so its models are not unloaded under it.
 pub struct JobGuard<'a>(&'a Core);
