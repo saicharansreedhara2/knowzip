@@ -227,6 +227,44 @@
    "verified": "2026-12-25"
   },
   {
+   "id": "multilingual-e5-small-fp16",
+   "kind": "embedding",
+   "name": "multilingual-e5-small (fp16)",
+   "publisher": "Microsoft / intfloat; ONNX export by Xenova",
+   "license": "mit",
+   "params_billion": 0.118,
+   "quantization": "fp16",
+   "runtime": "ONNX Runtime",
+   "tier": "recommended",
+   "notes": "Recommended for search by meaning: about twice as fast as the 8-bit version with the same retrieval quality in our test, and less memory, for a download twice the size. Archives remember which build made their vectors, so the 8-bit version stays usable for archives made with it. The base model is MIT licensed; the Xenova export repository lists no license of its own.",
+   "arch": null,
+   "files": [
+    {
+     "name": "model.onnx",
+     "url": "https://huggingface.co/Xenova/multilingual-e5-small/resolve/761b726dd34fb83930e26aab4e9ac3899aa1fa78/onnx/model_fp16.onnx",
+     "size_bytes": 235336732,
+     "sha256": "0e0fe349c99ea21c6f3aa273af21f7fb753c1e1174ef1647032029c2be3251c3"
+    },
+    {
+     "name": "tokenizer.json",
+     "url": "https://huggingface.co/Xenova/multilingual-e5-small/resolve/761b726dd34fb83930e26aab4e9ac3899aa1fa78/tokenizer.json",
+     "size_bytes": 17082730,
+     "sha256": "0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39"
+    },
+    {
+     "name": "config.json",
+     "url": "https://huggingface.co/Xenova/multilingual-e5-small/resolve/761b726dd34fb83930e26aab4e9ac3899aa1fa78/config.json",
+     "size_bytes": 658,
+     "sha256": "cb99455288675345e1a4f411438d5d0adbba5fbd3a67ea4fb03c015433b996c1"
+    }
+   ],
+   "source": {
+    "repo": "Xenova/multilingual-e5-small",
+    "revision": "761b726dd34fb83930e26aab4e9ac3899aa1fa78"
+   },
+   "verified": "2026-12-26"
+  },
+  {
    "id": "multilingual-e5-small-int8",
    "kind": "embedding",
    "name": "multilingual-e5-small (int8)",
@@ -235,8 +273,8 @@
    "params_billion": 0.118,
    "quantization": "int8",
    "runtime": "ONNX Runtime",
-   "tier": "default",
-   "notes": "Required for semantic search. The base model is MIT licensed; the Xenova export repository lists no license of its own.",
+   "tier": "optional",
+   "notes": "The smaller download (about half the size of the fp16 version) and the one earlier archives were built with. Slower and uses more memory. Required for semantic search. The base model is MIT licensed; the Xenova export repository lists no license of its own.",
    "arch": null,
    "files": [
     {

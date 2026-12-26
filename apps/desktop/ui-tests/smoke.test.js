@@ -14,12 +14,13 @@ const MODELS = {
   folder: '/models', native_backend: true, recommended: 'qwen3-1.7b-q4_k_m',
   hardware: { summary: 'macOS 15 (aarch64), 8 cores, 8.0 GiB RAM', os: 'macOS', arch: 'aarch64', cpu: 'Apple M1', cores: 8, ram_bytes: 8e9, free_ram_bytes: 3e9, free_disk_bytes: 40e9, accelerators: ['Metal'], model_budget_bytes: 3.7e9, budget_explanation: '8 GiB minus reserves' },
   models: [
-    { id: 'multilingual-e5-small-int8', kind: 'embedding', name: 'multilingual-e5-small (int8)', publisher: 'Microsoft', license: 'mit', quantization: 'int8', tier: 'default', runtime: 'ONNX Runtime', notes: '', download_bytes: 135e6, status: 'installed', status_detail: null, active: false, recommended: false, fit: null, memory_bytes: null, fit_notes: [] },
+    { preferred: false, id: 'multilingual-e5-small-int8', kind: 'embedding', name: 'multilingual-e5-small (int8)', publisher: 'Microsoft', license: 'mit', quantization: 'int8', tier: 'default', runtime: 'ONNX Runtime', notes: '', download_bytes: 135e6, status: 'installed', status_detail: null, active: false, recommended: false, fit: null, memory_bytes: null, fit_notes: [] },
+    { preferred: true, id: 'multilingual-e5-small-fp16', kind: 'embedding', name: 'multilingual-e5-small (fp16)', publisher: 'Microsoft', license: 'mit', quantization: 'fp16', tier: 'recommended', runtime: 'ONNX Runtime', notes: 'Recommended for search by meaning: about twice as fast with the same quality. The base model is MIT licensed.', download_bytes: 252e6, status: 'not_installed', status_detail: null, active: false, recommended: false, fit: null, memory_bytes: null, fit_notes: [] },
     { id: 'qwen3-1.7b-q4_k_m', kind: 'generation', name: 'Qwen3 1.7B', publisher: 'Qwen', license: 'apache-2.0', quantization: 'Q4_K_M', tier: 'recommended', runtime: 'llama.cpp (GGUF)', notes: 'Good step up.', download_bytes: 1107e6, status: 'not_installed', status_detail: null, active: false, recommended: true, fit: 'comfortable', memory_bytes: 1.9e9, fit_notes: [] },
     { id: 'qwen3-4b-q4_k_m', kind: 'generation', name: 'Qwen3 4B', publisher: 'Qwen', license: 'apache-2.0', quantization: 'Q4_K_M', tier: 'recommended', runtime: 'llama.cpp (GGUF)', notes: '', download_bytes: 2497e6, status: 'installed', status_detail: null, active: true, recommended: false, fit: 'tight', memory_bytes: 3.4e9, fit_notes: ['upper bound'] },
   ],
 };
-const SETTINGS = { model_dir: null, backend: 'auto', ollama_model: 'qwen3:0.6b', ollama_endpoint: 'http://127.0.0.1:11434', context_tokens: 1800, max_sources: 3, max_answer_tokens: 300, performance: 'balanced', gpu: 'auto', embed_by_default: true, recent: ['/Users/me/docs.zip'] };
+const SETTINGS = { model_dir: null, backend: 'auto', ollama_model: 'qwen3:0.6b', ollama_endpoint: 'http://127.0.0.1:11434', context_tokens: 1800, max_sources: 3, max_answer_tokens: 300, performance: 'balanced', gpu: 'auto', embed_by_default: true, recent: ['/Users/me/docs.zip'], onboarded: true };
 const EVIL = '<img src=x onerror="window.__pwned=1">.txt';
 const archive = (status = 'ready') => ({
   path: '/Users/me/docs.zip', name: 'docs.zip', size_bytes: 5000, file_count: 2, uncompressed_bytes: 9000,
@@ -367,6 +368,9 @@ test('errors from the backend are shown, not swallowed', async () => {
   assert.equal(ui.$('#toast .error') !== null, true);
 });
 
+/** The button with `label` inside the Models table row that mentions `model`. */
+const rowButton = (ui, model, label) => ui.$$('#screen-models tr').find((r) => r.textContent.includes(model))?.querySelectorAll('button') && [...ui.$$('#screen-models tr').find((r) => r.textContent.includes(model)).querySelectorAll('button')].find((b) => b.textContent.includes(label));
+
 test('downloads need explicit confirmation of the exact size', async () => {
   const plan = { items: [{ id: 'qwen3-1.7b-q4_k_m', name: 'Qwen3 1.7B (Q4_K_M)', bytes: 1107e6, license: 'apache-2.0', source: 'huggingface.co/unsloth/Qwen3-1.7B-GGUF' }], bytes_to_download: 1107e6, free_bytes: 40e9 };
   const ui = await boot({ download_plan: plan, download: true });
@@ -376,13 +380,13 @@ test('downloads need explicit confirmation of the exact size', async () => {
   assert.match(ui.$('#screen-models').textContent, /Comfortable/);
   assert.match(ui.$('#screen-models').textContent, /Tight/);
   // declining downloads nothing
-  await ui.click(ui.byText('#screen-models tr button', 'Download'));
+  await ui.click(rowButton(ui, 'Qwen3 1.7B', 'Download'));
   assert.match(ui.$('#confirm').textContent, /Download 1\.11 GB\?/);
   assert.match(ui.$('#confirm').textContent, /huggingface\.co\/unsloth/);
   await ui.click(ui.byText('#confirm button', 'Cancel'));
   assert.equal(ui.called('download').length, 0);
   // accepting sends exactly the number that was shown
-  await ui.click(ui.byText('#screen-models tr button', 'Download'));
+  await ui.click(rowButton(ui, 'Qwen3 1.7B', 'Download'));
   await ui.click(ui.byText('#confirm button', 'Download'));
   assert.deepEqual(ui.called('download')[0][1], { ids: ['qwen3-1.7b-q4_k_m'], confirmedBytes: 1107e6 });
   ui.listeners['download-progress']?.({ payload: { model: 'qwen3-1.7b-q4_k_m', file: 'm.gguf', overall_done: 5e8, overall_total: 1107e6 } });
@@ -392,7 +396,7 @@ test('downloads need explicit confirmation of the exact size', async () => {
 test('removing a model asks first', async () => {
   const ui = await boot({ remove_model: 1, });
   ui.$('#nav button[data-screen="models"]').click(); await tick(50);
-  await ui.click(ui.byText('#screen-models tr:nth-child(3) button', 'Remove'));
+  await ui.click(rowButton(ui, 'Qwen3 4B', 'Remove'));
   assert.match(ui.$('#confirm').textContent, /Remove Qwen3 4B\?/);
   await ui.click(ui.byText('#confirm button', 'Cancel'));
   assert.equal(ui.called('remove_model').length, 0);
@@ -433,7 +437,7 @@ test('first run explains what is required and what will be downloaded', async ()
   assert.match(banner, /Recommended for answers/);
   assert.equal(ui.called('download').length, 0, 'nothing is downloaded just by opening the screen');
   await ui.click(ui.byText('.banner button', 'Download these'));
-  assert.deepEqual(ui.called('download_plan')[0][1], { ids: ['multilingual-e5-small-int8', 'qwen3-1.7b-q4_k_m'] });
+  assert.deepEqual(ui.called('download_plan')[0][1], { ids: ['multilingual-e5-small-fp16', 'qwen3-1.7b-q4_k_m'] }, 'the recommended embedding variant is offered');
   assert.match(ui.$('#confirm').textContent, /Download 1\.24 GB\?/);
   assert.match(ui.$('#confirm').textContent, /license mit/);
   assert.match(ui.$('#confirm').textContent, /license apache-2\.0/);
@@ -504,4 +508,202 @@ test('acceleration choices show what this build and computer can use, and save t
   assert.match(ui.$('#accel').textContent, /no faster with the current model/);
   await ui.click(ui.byText('#screen-settings button', 'Save settings'));
   assert.equal(ui.called('set_settings')[0][1].settings.embed_accel, 'coreml');
+});
+
+test('extracting asks where to, shows progress, and never offers to overwrite', async () => {
+  let resolveIt;
+  const ui = await boot({ pick_zip: '/x.zip', open_archive: archive(), pick_folder: '/Users/me/Downloads', reveal_path: null,
+    extract_archive: () => new Promise((r) => { resolveIt = () => r({ folder: '/Users/me/Downloads/docs', files: 2, bytes: 510, skipped_links: ['link.txt'] }); }) });
+  await ui.click(ui.byText('button', 'Open a ZIP'));
+  await ui.click(ui.$('#extract-all'));
+  assert.deepEqual(ui.called('extract_archive')[0][1], { parent: '/Users/me/Downloads', only: null });
+  ui.listeners['extract-progress']({ payload: [1, 2] });
+  assert.match(ui.$('#extract-status').textContent, /Extracting file 1 of 2/);
+  assert.equal(ui.$('#extract-status [role="progressbar"]').getAttribute('aria-valuenow'), '50');
+  await ui.click(ui.byText('#extract-status button', 'Cancel'));
+  assert.equal(ui.called('cancel_work').length, 1);
+  resolveIt(); await tick(50);
+  assert.match(ui.$('#extract-status').textContent, /Extracted 2 files/);
+  assert.match(ui.$('#extract-status').textContent, /\/Users\/me\/Downloads\/docs/);
+  assert.match(ui.$('#extract-status').textContent, /1 link inside the ZIP was not recreated/);
+  await ui.click(ui.$('#reveal'));
+  assert.deepEqual(ui.called('reveal_path')[0][1], { path: '/Users/me/Downloads/docs' });
+});
+
+test('a single file can be extracted from its preview; failures are announced', async () => {
+  const ui = await boot({ pick_zip: '/x.zip', open_archive: archive(), pick_folder: '/out', preview: { path: 'policy.txt', size: 500, kind: 'text', text: 'hello', truncated: false, summary: null, outline: [] },
+    extract_archive: () => { throw 'Extraction stopped: disk full. Nothing was kept.'; } });
+  await ui.click(ui.byText('button', 'Open a ZIP'));
+  await ui.click(ui.byText('.file', 'policy.txt'));
+  await ui.click(ui.$('#extract-one'));
+  assert.deepEqual(ui.called('extract_archive')[0][1], { parent: '/out', only: ['policy.txt'] });
+  assert.equal(ui.$('#extract-status [role="alert"]').textContent, 'Extraction stopped: disk full. Nothing was kept.');
+});
+
+const FRESH = { ...SETTINGS, onboarded: false, recent: [] };
+const NO_EMBED = { ...MODELS, models: MODELS.models.map((m) => (m.kind === 'embedding' ? { ...m, status: 'not_installed' } : m.kind === 'generation' ? { ...m, status: 'not_installed', active: false } : m)) };
+
+test('first run shows the setup, walks through the steps, and remembers it was shown', async () => {
+  let saved = null;
+  const ui = await boot({ get_settings: FRESH, models: NO_EMBED, set_settings: (a) => { saved = a.settings; return a.settings; },
+    finder_action_status: { supported: true, installed: false, menu_title: 'Create KnowZIP' }, cli_tool_status: { supported: true, installed: false, stale: false, link: null, path_hint: null } });
+  await tick(50);
+  assert.equal(ui.$('#screen-setup').hidden, false, 'setup is shown on first run');
+  assert.match(ui.$('#setup-progress').textContent, /Step 1 of 5/);
+  assert.match(ui.$('#screen-setup').textContent, /never sent anywhere/);
+  assert.equal(ui.w.document.activeElement.id, 'h-setup', 'focus moves to the step heading');
+  await ui.click(ui.$('#setup-next')); await tick(30);
+  assert.match(ui.$('#screen-setup').textContent, /Search by meaning/);
+  assert.match(ui.$('#screen-setup').textContent, /multilingual-e5-small \(fp16\): 252 MB/, 'the recommended variant is offered');
+  assert.equal(ui.called('download').length, 0, 'nothing downloads without consent');
+  await ui.click(ui.$('#setup-next')); await tick(30);
+  assert.match(ui.$('#setup-progress').textContent, /Step 3 of 5/);
+  assert.match(ui.$('#screen-setup').textContent, /Qwen3 1\.7B/);
+  await ui.click(ui.$('#setup-next')); await tick(60);
+  assert.ok(ui.$('#setup-finder') && ui.$('#setup-cli'), 'easy-access options are offered where supported');
+  await ui.click(ui.$('#setup-back')); await tick(30);
+  assert.match(ui.$('#setup-progress').textContent, /Step 3 of 5/);
+  await ui.click(ui.$('#setup-next')); await tick(30); await ui.click(ui.$('#setup-next')); await tick(30);
+  assert.match(ui.$('#setup-progress').textContent, /Step 5 of 5/);
+  assert.match(ui.$('#screen-setup').textContent, /Not installed \(keyword search only\)/);
+  await ui.click(ui.$('#setup-home')); await tick(50);
+  assert.equal(saved.onboarded, true);
+  assert.equal(ui.$('#screen-home').hidden, false);
+});
+
+test('setup downloads a model only after the usual size-and-license confirmation', async () => {
+  let installed = false;
+  const ui = await boot({ get_settings: FRESH, models: () => (installed ? MODELS : NO_EMBED), set_settings: (a) => a.settings,
+    download_plan: { items: [{ name: 'multilingual-e5-small (fp16)', bytes: 252e6, license: 'mit', source: 'huggingface.co' }], bytes_to_download: 252e6, free_bytes: 40e9 },
+    download: () => { installed = true; return null; } });
+  await tick(50);
+  await ui.click(ui.$('#setup-next')); await tick(30);
+  await ui.click(ui.$('#setup-get-embedding')); await tick(30);
+  assert.ok(ui.$('#confirm').open, 'asks first');
+  assert.match(ui.$('#confirm').textContent, /Download 252 MB\?/);
+  assert.match(ui.$('#confirm').textContent, /license mit/);
+  assert.equal(ui.called('download').length, 0);
+  await ui.click(ui.byText('#confirm button', 'Download')); await tick(80);
+  assert.deepEqual(ui.called('download')[0][1], { ids: ['multilingual-e5-small-fp16'], confirmedBytes: 252e6 });
+  assert.match(ui.$('#screen-setup').textContent, /Installed/);
+});
+
+test('skipping setup is remembered; a launch with a file skips the wizard; it can be run again', async () => {
+  let saved = null;
+  const ui = await boot({ get_settings: FRESH, set_settings: (a) => { saved = a.settings; return a.settings; } });
+  await tick(50);
+  await ui.click(ui.$('#setup-skip')); await tick(50);
+  assert.equal(saved.onboarded, true);
+  assert.equal(ui.$('#screen-home').hidden, false);
+  const launched = await boot({ get_settings: FRESH, take_pending_open: ['/Users/me/docs.zip'], open_archive: archive(), set_settings: (a) => a.settings });
+  await tick(80);
+  assert.equal(launched.$('#screen-setup').hidden, true, 'no wizard in front of a file the person just opened');
+  assert.equal(launched.$('#nav [aria-current="page"]').dataset.screen, 'archive');
+  const again = await boot({ resources: { embedding_loaded: false, generation_loaded: false, power_source: 'mains', battery_percent: null, low_power_mode: false } });
+  await again.click(again.$('#nav [data-screen="settings"]')); await tick(60);
+  await again.click(again.$('#rerun-setup')); await tick(40);
+  assert.match(again.$('#setup-progress').textContent, /Step 1 of 5/);
+});
+
+test('embedding variants: the recommended one is offered, either installed one can be chosen for new indexes', async () => {
+  const both = { ...MODELS, models: MODELS.models.map((m) => (m.id === 'multilingual-e5-small-fp16' ? { ...m, status: 'installed', preferred: true } : m.id === 'multilingual-e5-small-int8' ? { ...m, preferred: false } : m)) };
+  const ui = await boot({ models: both, use_model: null });
+  ui.$('#nav button[data-screen="models"]').click(); await tick(60);
+  assert.match(rowButton(ui, '(fp16)', 'Verify') ? ui.$$('#screen-models tr').find((r) => r.textContent.includes('(fp16)')).textContent : '', /used for new indexes/);
+  assert.equal(rowButton(ui, '(fp16)', 'Use'), undefined, 'the one already used has no Use button');
+  await ui.click(rowButton(ui, '(int8)', 'Use for new indexes'));
+  assert.deepEqual(ui.called('use_model')[0][1], { id: 'multilingual-e5-small-int8' });
+});
+
+// ------------------------------------------------------------ accessibility
+const axeSource = require('axe-core').source;
+
+/** Run axe-core inside the page; returns the violations (contrast is checked separately: jsdom has no layout). */
+async function axeViolations(ui) {
+  ui.w.eval(axeSource);
+  const res = await ui.w.axe.run(ui.w.document, { rules: { 'color-contrast': { enabled: false } }, resultTypes: ['violations'] });
+  return res.violations.map((v) => `${v.id} (${v.impact}): ${v.nodes.map((n) => n.target.join(' ')).slice(0, 3).join(' | ')}`);
+}
+
+test('accessibility audit (axe) of every screen', async () => {
+  const models = { ...MODELS, models: MODELS.models.map((m) => (m.id === 'multilingual-e5-small-fp16' ? { ...m, status: 'installed', preferred: true } : m)) };
+  const common = { models, open_archive: archive(), pick_zip: '/x.zip', plan_selection: PLAN(), estimate_build: EST(), pick_files: ['/a/x.txt'],
+    acceleration: { in_process: true, generation_built: ['Metal'], generation_detected: ['Metal'], embedding: [{ id: 'cpu', label: 'Processor', built_in: true, detected: true, selected: true, in_use: false, note: 'Works everywhere.' }] },
+    resources: { embedding_loaded: false, generation_loaded: false, power_source: 'mains', battery_percent: null, low_power_mode: false },
+    finder_action_status: { supported: true, installed: false, menu_title: 'Create KnowZIP' }, cli_tool_status: { supported: true, installed: false, stale: false, link: null, path_hint: null } };
+  const problems = {};
+  const note = async (name, ui) => { const v = await axeViolations(ui); if (v.length) problems[name] = v; };
+
+  const ui = await boot(common);
+  await note('home', ui);
+  await ui.click(ui.byText('button', 'Open a ZIP')); await tick(50);
+  await note('archive', ui);
+  ui.$('#nav [data-screen="ask"]').click(); await tick(40); await note('ask', ui);
+  ui.$('#nav [data-screen="models"]').click(); await tick(60); await note('models', ui);
+  ui.$('#nav [data-screen="settings"]').click(); await tick(80); await note('settings', ui);
+  ui.$('#nav [data-screen="home"]').click(); await tick(30);
+  await ui.click(ui.byText('button', 'Create a KnowZIP')); await tick(60);
+  await ui.click(ui.$('#add-files')); await tick(60); await note('create', ui);
+  const fresh = await boot({ ...common, get_settings: FRESH, models: NO_EMBED }); await tick(60);
+  await note('setup (step 1)', fresh);
+  await fresh.click(fresh.$('#setup-next')); await tick(40); await note('setup (step 2)', fresh);
+  const dlg = await boot(common);
+  ui.w.document.querySelector('#confirm');
+  await dlg.click(dlg.byText('button', 'Open a ZIP')); await tick(40);
+  assert.deepEqual(problems, {}, 'axe found accessibility problems');
+});
+
+test('after navigating, focus moves to the new screen heading so it is announced', async () => {
+  const ui = await boot({ resources: { embedding_loaded: false, generation_loaded: false, power_source: 'mains', battery_percent: null, low_power_mode: false } });
+  for (const screen of ['models', 'settings', 'archive', 'home']) {
+    ui.$(`#nav [data-screen="${screen}"]`).click(); await tick(120);
+    const a = ui.w.document.activeElement;
+    assert.equal(a.tagName, 'H1', `${screen}: focus is on the heading`);
+    assert.ok(ui.$('#screen-' + screen).contains(a));
+  }
+  assert.ok(ui.$('.skip'), 'skip link present');
+  assert.ok(ui.$('nav[aria-label="Main"]') && ui.$('main#main'), 'landmarks');
+  assert.equal(ui.$('#nav kbd').getAttribute('aria-hidden'), 'true', 'shortcut hints are not read as part of button names');
+});
+
+test('a confirmation dialog is labelled, and errors are announced as alerts', async () => {
+  const ui = await boot({ remove_model: 1 });
+  ui.$('#nav button[data-screen="models"]').click(); await tick(60);
+  await ui.click(rowButton(ui, 'Qwen3 4B', 'Remove'));
+  const dlg = ui.$('#confirm');
+  assert.ok(dlg.open);
+  assert.equal(dlg.getAttribute('aria-labelledby'), 'confirm-title');
+  assert.ok(ui.$('#confirm-title').textContent.length > 0);
+  assert.ok(ui.$('#confirm button[autofocus]'), 'a default button is focused when it opens');
+  const v = await axeViolations(ui);
+  assert.equal(v.join('; '), '', 'dialog has no accessibility problems');
+  const bad = await boot({ pick_zip: '/x.zip', open_archive: new Error('cannot open this ZIP: broken') });
+  await bad.click(bad.byText('button', 'Open a ZIP')); await tick(40);
+  assert.equal(bad.$('#toast [role="alert"]').textContent, 'cannot open this ZIP: broken');
+});
+
+// ------------------------------------------------------------------ contrast
+function luminance([r, g, b]) {
+  const f = (c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
+  return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+}
+const ratio = (a, b) => { const [x, y] = [luminance(a), luminance(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+function tokens(css, scope) {
+  const block = scope === 'dark' ? css.match(/prefers-color-scheme: dark\)\s*\{\s*:root\s*\{([^}]*)\}/)[1] : css.match(/:root\s*\{([^}]*)\}/)[1];
+  return Object.fromEntries([...block.matchAll(/--([\w-]+):\s*(#[0-9a-fA-F]{6})/g)].map((m) => [m[1], hex(m[2])]));
+}
+
+test('text colours meet WCAG AA contrast (4.5:1) in the light and dark themes', () => {
+  const css = fs.readFileSync(path.join(UI, 'style.css'), 'utf8');
+  const light = tokens(css, 'light');
+  const t = { light, dark: { ...light, ...tokens(css, 'dark') } };
+  const pairs = [['ink', 'bg'], ['ink', 'panel'], ['muted', 'bg'], ['muted', 'panel'], ['muted', 'info-soft'], ['accent', 'panel'], ['accent', 'bg'], ['accent', 'accent-soft'], ['accent-ink', 'accent'],
+    ['good', 'good-soft'], ['warn', 'warn-soft'], ['bad', 'bad-soft'], ['ink', 'warn-soft'], ['ink', 'bad-soft'], ['ink', 'good-soft'], ['ink', 'info-soft'], ['bad', 'panel'], ['accent', 'info-soft']];
+  const failures = [];
+  for (const theme of ['light', 'dark']) for (const [fg, bg] of pairs) {
+    const r = ratio(t[theme][fg], t[theme][bg]);
+    if (r < 4.5) failures.push(`${theme}: ${fg} on ${bg} = ${r.toFixed(2)}`);
+  }
+  assert.deepEqual(failures, [], 'low-contrast colour pairs');
 });

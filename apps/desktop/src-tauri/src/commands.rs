@@ -247,6 +247,33 @@ async fn cli_tool_set(enabled: bool) -> R<CliToolDto> {
 }
 
 #[tauri::command]
+async fn extract_archive(app: State<'_, App>, window: AppHandle, parent: String, only: Option<Vec<String>>) -> R<ExtractDto> {
+    let (core, cancel) = (app.core.clone(), app.work_cancel.clone());
+    cancel.store(false, Ordering::Relaxed);
+    blocking(move || core.extract(PathBuf::from(parent).as_path(), only.as_deref(), &mut |done, total| { let _ = window.emit("extract-progress", (done, total)); }, &cancel)).await
+}
+
+/// Show a file or folder in the system file manager.
+#[tauri::command]
+async fn reveal_path(path: String) -> R<()> {
+    blocking(move || {
+        let p = PathBuf::from(&path);
+        if !p.exists() {
+            return Err("that location no longer exists".to_string());
+        }
+        let status = if cfg!(target_os = "macos") {
+            std::process::Command::new("/usr/bin/open").arg("-R").arg(&p).status()
+        } else if cfg!(target_os = "windows") {
+            std::process::Command::new("explorer").arg(format!("/select,{}", p.display())).status()
+        } else {
+            std::process::Command::new("xdg-open").arg(p.parent().unwrap_or(&p)).status()
+        };
+        status.map(|_| ()).map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
 async fn acceleration(app: State<'_, App>) -> R<AccelerationDto> {
     let core = app.core.clone();
     blocking(move || Ok(core.acceleration())).await
@@ -383,7 +410,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             pick_zip, pick_folder, pick_files, pick_folders, pick_gguf, pick_save, open_archive, close_archive, preview, search, build_index,
-            create_archive, plan_selection, cancel_work, build_index_in_place, estimate_build, recover_archive, resources, acceleration, unload_models, finder_action_status, finder_action_set, cli_tool_status, cli_tool_set, take_pending_open, ask, cancel_ask, models, download_plan, download, cancel_download,
+            create_archive, plan_selection, cancel_work, build_index_in_place, estimate_build, recover_archive, resources, acceleration, extract_archive, reveal_path, unload_models, finder_action_status, finder_action_set, cli_tool_status, cli_tool_set, take_pending_open, ask, cancel_ask, models, download_plan, download, cancel_download,
             verify_model, use_model, remove_model, import_gguf, get_settings, set_settings, cache_info, clear_cache
         ])
         .build(tauri::generate_context!())

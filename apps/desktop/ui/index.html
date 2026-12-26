@@ -12,11 +12,11 @@
   <div class="app">
     <nav id="nav" aria-label="Main">
       <div class="brand">KnowZIP</div>
-      <button data-screen="home" aria-current="page"><span>Home</span><kbd>1</kbd></button>
-      <button data-screen="archive"><span>Archive</span><kbd>2</kbd></button>
-      <button data-screen="ask"><span>Ask</span><kbd>3</kbd></button>
-      <button data-screen="models"><span>Models</span><kbd>4</kbd></button>
-      <button data-screen="settings"><span>Settings</span><kbd>5</kbd></button>
+      <button data-screen="home" aria-current="page" aria-keyshortcuts="Meta+1 Control+1"><span>Home</span><kbd aria-hidden="true">1</kbd></button>
+      <button data-screen="archive" aria-keyshortcuts="Meta+2 Control+2"><span>Archive</span><kbd aria-hidden="true">2</kbd></button>
+      <button data-screen="ask" aria-keyshortcuts="Meta+3 Control+3"><span>Ask</span><kbd aria-hidden="true">3</kbd></button>
+      <button data-screen="models" aria-keyshortcuts="Meta+4 Control+4"><span>Models</span><kbd aria-hidden="true">4</kbd></button>
+      <button data-screen="settings" aria-keyshortcuts="Meta+5 Control+5"><span>Settings</span><kbd aria-hidden="true">5</kbd></button>
       <div class="nav-foot" id="nav-foot">Everything stays on this computer.</div>
     </nav>
     <main id="main" tabindex="-1">
@@ -24,6 +24,7 @@
       <section id="screen-archive" class="screen" aria-labelledby="h-archive" hidden></section>
       <section id="screen-ask" class="screen" aria-labelledby="h-ask" hidden></section>
       <section id="screen-models" class="screen" aria-labelledby="h-models" hidden></section>
+      <section id="screen-setup" class="screen" aria-labelledby="h-setup" hidden></section>
       <section id="screen-create" class="screen" aria-labelledby="h-create" hidden></section>
       <section id="screen-settings" class="screen" aria-labelledby="h-settings" hidden></section>
     </main>

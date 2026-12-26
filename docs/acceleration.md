@@ -6,7 +6,7 @@ Two different models can use hardware: the **answer model** (llama.cpp) and the 
 |---|---|---|---|---|
 | Processor | yes | yes | default | tested daily |
 | Apple GPU (Metal) | yes | n/a | `--features metal` | tested on an M1 |
-| Apple Neural Engine / GPU (Core ML) | n/a | yes | macOS builds | works, vectors match; **not faster** with the current int8 model |
+| Apple Neural Engine / GPU (Core ML) | n/a | yes | macOS builds | works, vectors match; **not faster** than the processor with either the int8 or the fp16 model (it lowers memory); the fp16 model is what speeds things up, see `docs/performance.md` |
 | NVIDIA (CUDA) | yes | yes | `--features cuda` | compiles in CI; **not run on real hardware** |
 | Any GPU with Vulkan (Windows, Linux) | yes | n/a | `--features vulkan` | compiles in CI; **not run on real hardware** |
 | Windows GPU (DirectML) | n/a | yes | `--features directml` | compiles in CI; **not run on real hardware** |

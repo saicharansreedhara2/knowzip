@@ -337,8 +337,7 @@ fn installed_model_root() -> Option<PathBuf> {
     let root = knowzip_model_manager::default_root();
     let store = knowzip_model_manager::ModelStore::new(&root);
     let cat = knowzip_model_manager::Catalog::builtin();
-    let e = cat.get(knowzip_desktop::core::EMBEDDING_ID)?;
-    matches!(store.status(e), knowzip_model_manager::Status::Installed | knowzip_model_manager::Status::Present).then_some(root)
+    knowzip_model_manager::preferred_embedding(&store, &cat).map(|_| root)
 }
 
 #[test]
@@ -515,4 +514,73 @@ fn acceleration_overview_lists_what_is_built_in_and_the_selection() {
     assert!(c.acceleration().embedding.iter().find(|o| o.id == "cuda").unwrap().selected);
     let reloaded = Settings::load(&d.path().join("config"));
     assert_eq!(reloaded.embed_accel, knowzip_inference::EmbedAccel::Cuda);
+}
+
+#[test]
+fn extracting_goes_to_a_new_folder_never_touches_existing_files_and_can_take_a_selection() {
+    let d = tempfile::tempdir().unwrap();
+    let c = core_in(d.path());
+    let folder = sample_folder(d.path());
+    let zip = d.path().join("docs-archive.zip");
+    c.create_archive(std::slice::from_ref(&folder), &zip, false, &mut |_| {}, &nocancel()).unwrap();
+    c.open_archive(&zip).unwrap();
+    let out = d.path().join("Downloads");
+    fs::create_dir_all(&out).unwrap();
+    fs::write(out.join("keep.txt"), "mine").unwrap();
+
+    let mut seen = vec![];
+    let r = c.extract(&out, None, &mut |done, total| seen.push((done, total)), &nocancel()).unwrap();
+    assert_eq!(r.folder, out.join("docs-archive").to_string_lossy());
+    assert_eq!(r.files, 3);
+    assert_eq!(seen.last(), Some(&(3, 3)));
+    assert_eq!(fs::read_to_string(out.join("docs-archive/sub/notes.md")).unwrap(), fs::read_to_string(folder.join("sub/notes.md")).unwrap());
+    assert!(!out.join("docs-archive/.knowzip").exists(), "the index is not part of the extracted files");
+    assert_eq!(fs::read_to_string(out.join("keep.txt")).unwrap(), "mine");
+
+    // a second extraction never mixes with the first
+    let r2 = c.extract(&out, None, &mut |_, _| {}, &nocancel()).unwrap();
+    assert_eq!(r2.folder, out.join("docs-archive (2)").to_string_lossy());
+
+    // a selection: one file, and a folder's contents
+    let one = c.extract(&out, Some(&["policy.txt".to_string()]), &mut |_, _| {}, &nocancel()).unwrap();
+    assert_eq!(one.files, 1);
+    assert!(std::path::Path::new(&one.folder).join("policy.txt").exists());
+    let sub = c.extract(&out, Some(&["sub".to_string()]), &mut |_, _| {}, &nocancel()).unwrap();
+    assert_eq!(sub.files, 1);
+    assert!(std::path::Path::new(&sub.folder).join("sub/notes.md").exists());
+
+    // an unknown name or a cancel leaves no half-made folder behind
+    let before = fs::read_dir(&out).unwrap().count();
+    assert!(c.extract(&out, Some(&["nope.txt".to_string()]), &mut |_, _| {}, &nocancel()).is_err());
+    let cancel = AtomicBool::new(true);
+    let e = c.extract(&out, None, &mut |_, _| {}, &cancel).unwrap_err();
+    assert!(e.contains("cancelled"), "{e}");
+    assert_eq!(fs::read_dir(&out).unwrap().count(), before);
+    // nothing open: a plain message
+    c.close_archive();
+    assert!(c.extract(&out, None, &mut |_, _| {}, &nocancel()).is_err());
+}
+
+#[test]
+fn search_by_meaning_survives_the_model_being_freed_while_an_archive_is_open() {
+    let Some(root) = installed_model_root() else { return eprintln!("skipped: embedding model not installed") };
+    let d = tempdir().unwrap();
+    let c = Core::new(d.path().join("config"));
+    let mut s = c.settings();
+    s.model_dir = Some(root);
+    c.update_settings(s).unwrap();
+    let zip = d.path().join("a.zip");
+    c.create_archive(&[sample_folder(d.path())], &zip, true, &mut |_| {}, &nocancel()).unwrap();
+    let a = c.open_archive(&zip).unwrap();
+    assert!(a.knowledge.semantic.available, "{:?}", a.knowledge.semantic);
+    assert!(!c.search("how many vacation days do employees get", "meaning", 3).unwrap().is_empty());
+    assert!(c.unload_models(), "the model was loaded");
+    assert!(!c.loaded_models().0);
+    // the open archive must still offer search by meaning: the model reloads on demand
+    let hits = c.search("how many vacation days do employees get", "meaning", 3).unwrap();
+    assert!(!hits.is_empty());
+    assert!(c.loaded_models().0, "reloaded for the query");
+    // an archive made with a model that is not installed says which one to install
+    let models = c.models();
+    assert_eq!(models.models.iter().filter(|m| m.kind == "embedding" && m.preferred).count(), 1);
 }

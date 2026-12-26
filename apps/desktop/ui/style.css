@@ -9,7 +9,7 @@
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #14171c; --panel: #1c2027; --ink: #e8ebf0; --muted: #a2abb8; --line: #2e3540;
-    --accent: #6c93f5; --accent-ink: #0d1424; --accent-soft: #23304f;
+    --accent: #6c93f5; --accent-ink: #0d1424; --accent-soft: #1f2b47;
     --good: #5fd08a; --good-soft: #17301f; --warn: #f0c060; --warn-soft: #382c10;
     --bad: #ff8a84; --bad-soft: #3a1b1a; --info-soft: #232932;
   }
@@ -92,3 +92,8 @@ dl.facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px;
 dl.facts dt { color: var(--muted); } dl.facts dd { margin: 0; font-weight: 600; }
 details > summary { cursor: pointer; margin: 6px 0; }
 body.dragging::after { content: "Drop to open a ZIP, or to create a new KnowZIP from these files"; position: fixed; inset: 10px; display: flex; align-items: center; justify-content: center; text-align: center; padding: 24px; font-size: 18px; font-weight: 600; color: var(--accent); background: color-mix(in srgb, var(--accent-soft) 88%, transparent); border: 3px dashed var(--accent); border-radius: 16px; z-index: 50; pointer-events: none; }
+
+.card h2, dialog h2 { font-size: 14px; margin: 0; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+h1:focus { outline: none; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; scroll-behavior: auto !important; } }

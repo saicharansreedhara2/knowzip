@@ -17,10 +17,21 @@ All numbers are from one machine: a MacBook Air, Apple M1, 8 GB, macOS, release 
 * ONNX Runtime's default **spin-waiting** made embedding slower and used five times the CPU time (129 CPU-seconds at 2.8 passages/s against 26 at 5.0). It is now off everywhere. More than two threads added almost nothing.
 * Thread settings: Efficient 1, Balanced 2, Maximum all cores; vectors are identical whichever is used (tested).
 * Batch size stays 1 on purpose: this int8 model quantizes per batch, so larger batches change vectors slightly.
-* Not fixed: the 0.9 GB memory cost of the model itself. A smaller or fp16/Core ML build of the model would be the way to reduce it.
+* The model's own memory cost is lower with fp16 (0.8 GB) than with int8 (1.16 GB); a smaller model would reduce it further.
 
-## Core ML on Macs (tried, not faster yet)
-`E5Options { coreml: true }` runs the embedder through Apple's Core ML (Neural Engine and GPU) and is kept as an opt-in, with the processor path unchanged and still the default. With the current **int8** model it was no faster on an M1 (5.3 and 6.1 passages/s against 5.1 and 6.4 on the processor), because Core ML cannot run int8-quantized operations and hands them back to the processor. Its vectors stay close to the processor's (cosine above 0.98, tested). A real gain would need the larger fp32 or fp16 version of the model, which is a new download and has not been tried. It is not exposed in Settings until it is shown to help.
+## The fp16 embedding model, and Core ML
+Measured on the M1 (downloaded model checked against its published SHA-256):
+
+| | int8 (118 MB file) | fp16 (235 MB file) | fp16 on Core ML |
+|---|---|---|---|
+| Passages per second (prose / code) | 6.6 / 5.3 | 11.5 / 9.2 | 11.2 / 9.0 |
+| Memory once loaded | 1.16 GB | 0.81 GB | 0.51 GB |
+| System CPU time for 90 passages | 6.5 s | 0.6 s | 0.5 s |
+| Hybrid retrieval, 100 questions, hit@1 / hit@3 / MRR | 63% / 84% / 0.733 | 62% / 80% / 0.719 | not run |
+
+So the **fp16 model is about twice as fast on the plain processor with the same retrieval quality** (the small differences are within the noise of a 100-question test) and uses less memory, for a download twice the size. It is now the recommended variant. Core ML adds no speed on top of it (it lowers memory to 0.5 GB), and with the int8 model it was no faster than the processor either, because Core ML cannot run int8-quantized operations. Core ML stays an opt-in setting; the processor is the default.
+
+Archives record the exact model build that made their vectors, and vectors from different builds cannot be compared. Both variants can be installed side by side: new indexes use the one chosen in Models (the recommended one by default), and an existing archive is searched with the installed model that matches it. If that model is not installed, the app says which one to install and keyword search still works.
 
 ## Estimates (shown before building)
 Computed from file names and sizes only, so they are instant, and shown as ranges. Checked against the corpus above: passages 4,454 actual against 3,141 to 10,208 predicted; build time with search by meaning 26 minutes actual against 16 to 52 minutes predicted; keyword-only build time under a minute (1.8 s). The ranges lean wide on purpose. Files with many repeated passages (duplicate crate versions here) come out smaller than predicted, because repeats are only found by reading. The speed of embedding is learned from your own builds and used for the next estimate.

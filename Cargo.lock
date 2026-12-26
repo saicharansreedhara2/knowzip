@@ -2517,6 +2517,7 @@ dependencies = [
  "knowzip-retrieval",
  "knowzip-verifier",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

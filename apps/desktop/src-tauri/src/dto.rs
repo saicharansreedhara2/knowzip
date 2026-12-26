@@ -132,6 +132,8 @@ pub struct ProgressDto {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ModelRowDto {
+    /// The embedding model used for new indexes (always false for answer models).
+    pub preferred: bool,
     pub id: String,
     pub kind: String,
     pub name: String,
@@ -314,4 +316,14 @@ pub struct AccelerationDto {
     pub generation_detected: Vec<String>,
     /// This build can run answer models itself at all.
     pub in_process: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ExtractDto {
+    /// The new folder the files were written to.
+    pub folder: String,
+    pub files: usize,
+    pub bytes: u64,
+    /// Links inside the ZIP are never recreated; they are listed here.
+    pub skipped_links: Vec<String>,
 }

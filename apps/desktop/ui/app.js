@@ -38,7 +38,7 @@ function fmtTime(sec) {
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 function toast(msg, isError = false) {
-  const t = h('div', { class: isError ? 'error' : '' }, msg);
+  const t = h('div', { class: isError ? 'error' : '', role: isError ? 'alert' : null }, msg);
   $('#toast').append(t);
   setTimeout(() => t.remove(), isError ? 9000 : 3500);
 }
@@ -63,7 +63,7 @@ function confirmDialog({ title, body, ok = 'OK', cancel = 'Cancel', danger = fal
   return new Promise((resolve) => {
     const dlg = $('#confirm');
     clear(dlg).append(
-      h('h3', { id: 'confirm-title' }, title), h('div', { class: 'small', style: null }, body),
+      h('h2', { id: 'confirm-title' }, title), h('div', { class: 'small', style: null }, body),
       h('menu', {},
         h('button', { class: 'btn', onclick: () => dlg.close('cancel') }, cancel),
         h('button', { class: 'btn primary' + (danger ? ' danger' : ''), onclick: () => dlg.close('ok'), autofocus: true }, ok)));
@@ -78,6 +78,15 @@ const S = {
   models: null, settings: null, working: false, preview: null, build: null,
 };
 
+/** After a screen change, put keyboard and screen-reader focus on the new screen's heading so it is announced. */
+function focusHeading(name) {
+  const root = $('#screen-' + name);
+  const go = () => { const hd = root && root.querySelector('h1'); if (hd) { hd.setAttribute('tabindex', '-1'); hd.focus({ preventScroll: true }); } };
+  go();
+  // screens that fill in after loading data get their heading a moment later
+  if (root && !root.querySelector('h1')) setTimeout(go, 60);
+}
+
 // --------------------------------------------------------------- navigation
 function show(name) {
   S.screen = name;
@@ -85,8 +94,9 @@ function show(name) {
     if (b.dataset.screen === name) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
   }
   for (const s of document.querySelectorAll('.screen')) s.hidden = s.id !== 'screen-' + name;
-  ({ home: renderHome, archive: renderArchive, ask: renderAsk, models: renderModels, settings: renderSettings, create: renderBuild })[name]();
+  ({ home: renderHome, archive: renderArchive, ask: renderAsk, models: renderModels, settings: renderSettings, create: renderBuild, setup: renderSetup })[name]();
   $('#main').scrollTop = 0;
+  focusHeading(name);
 }
 document.querySelectorAll('#nav button').forEach((b) => b.addEventListener('click', () => show(b.dataset.screen)));
 
@@ -107,7 +117,7 @@ async function renderHome() {
     h('button', { class: 'btn', onclick: () => startCreate([]) }, 'Create a KnowZIP from files or folders…')));
   root.append(h('p', { class: 'small muted' }, 'Tip: drop a ZIP, files or folders onto this window.'));
 
-  const status = h('div', { class: 'card' }, h('h3', {}, 'Models'), h('p', { class: 'muted' }, 'Checking…'));
+  const status = h('div', { class: 'card' }, h('h2', {}, 'Models'), h('p', { class: 'muted' }, 'Checking…'));
   root.append(status);
   S.settings = S.settings || await call('get_settings');
   const recent = S.settings.recent || [];
@@ -118,11 +128,10 @@ async function renderHome() {
 
   try {
     const m = S.models = await call('models');
-    const emb = m.models.find((x) => x.kind === 'embedding');
+    const embOk = embeddingState(m).ok;
     const gens = m.models.filter((x) => x.kind === 'generation');
     const active = gens.find((x) => x.active);
-    const embOk = emb && ['installed', 'present'].includes(emb.status);
-    clear(status).append(h('h3', {}, 'Models'),
+    clear(status).append(h('h2', {}, 'Models'),
       h('p', {}, h('span', { class: 'badge ' + (embOk ? 'good' : 'warn') }, embOk ? 'Ready' : 'Needs setup'), ' Search by meaning: ', embOk ? 'installed' : 'not installed'),
       h('p', {}, h('span', { class: 'badge ' + (active ? 'good' : 'accent') }, active ? 'Ready' : 'Optional'), ' Answers: ', active ? active.name + ' (' + active.quantization + ')' : 'using a local Ollama server if one is running, otherwise you will see matching passages only'),
       h('button', { class: 'btn', onclick: () => show('models') }, 'Manage models'));
@@ -160,14 +169,14 @@ async function recoverFlow(path, why) {
 let buildStart = 0, embedStart = 0;
 function progressView() {
   const wrap = h('div', { class: 'card', role: 'group', 'aria-label': 'Progress' });
-  const text = h('div', {}, 'Starting…'); const bar = h('div', { class: 'progress' }, h('div', {}));
+  const text = h('div', {}, 'Starting…'); const bar = h('div', { class: 'progress', role: 'progressbar', 'aria-label': 'Build progress', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': '0' }, h('div', {}));
   const eta = h('div', { class: 'small muted' }); const cancel = h('button', { class: 'btn', onclick: () => invoke('cancel_work') }, 'Cancel');
   wrap.append(text, bar, eta, cancel);
   return { wrap, update(p) {
     const labels = { discovery: 'Finding files…', indexing: `Reading file ${p.done + 1} of ${p.total}: ${p.current || ''}`, embedding: `Preparing search by meaning: ${p.done} of ${p.total} passages`, packaging: 'Packaging the new ZIP…', verifying: 'Checking the result…' };
     text.textContent = labels[p.stage] || p.stage;
     const frac = p.stage === 'indexing' || p.stage === 'embedding' ? (p.total ? p.done / p.total : 0) : (p.stage === 'verifying' ? 1 : 0.02);
-    bar.firstChild.style.width = Math.round(frac * 100) + '%';
+    bar.firstChild.style.width = Math.round(frac * 100) + '%'; bar.setAttribute('aria-valuenow', String(Math.round(frac * 100)));
     if (p.stage === 'embedding') {
       if (!embedStart) embedStart = Date.now();
       const el = (Date.now() - embedStart) / 1000;
@@ -213,7 +222,13 @@ async function startIndex() {
   refreshBuild();
 }
 
-const embeddingReady = () => { const e = S.models && S.models.models.find((x) => x.kind === 'embedding'); return !!e && ['installed', 'present'].includes(e.status); };
+const isInstalled = (x) => ['installed', 'present', 'imported'].includes(x.status);
+/** Search by meaning can use any installed embedding variant; `offer` is the one to suggest installing. */
+function embeddingState(m) {
+  const all = m ? m.models.filter((x) => x.kind === 'embedding') : [];
+  return { all, ok: all.some(isInstalled), offer: all.find((x) => x.preferred) || all[0] || null, used: all.find((x) => x.preferred && isInstalled(x)) || all.find(isInstalled) || null };
+}
+const embeddingReady = () => embeddingState(S.models).ok;
 
 function addSources(paths) {
   const b = S.build; if (!b || b.kind !== 'create') return;
@@ -292,7 +307,7 @@ function drawBuildDetails() {
   if (isCreate && b.planError) box.append(h('div', { class: 'banner bad' }, b.planError));
   if (isCreate && b.plan) {
     const p = b.plan;
-    box.append(h('div', { class: 'card', id: 'layout' }, h('h3', {}, `The new ZIP will contain ${plural(p.total_files, 'file', 'files')} (${p.total_size})`),
+    box.append(h('div', { class: 'card', id: 'layout' }, h('h2', {}, `The new ZIP will contain ${plural(p.total_files, 'file', 'files')} (${p.total_size})`),
       h('ul', { class: 'small' }, p.top_level.map((t) => h('li', {}, h('span', { class: 'mono' }, t.name), t.name.endsWith('/') ? ` (${plural(t.files, 'file', 'files')})` : ''))),
       h('details', {}, h('summary', {}, 'Show every file'), h('ul', { class: 'small' }, p.files.map((f) => h('li', {}, h('span', { class: 'mono' }, f.path), ' ', h('span', { class: 'muted' }, f.size))),
         p.files_hidden ? h('li', { class: 'muted' }, `and ${p.files_hidden} more`) : null)),
@@ -305,7 +320,7 @@ function drawBuildDetails() {
   if (b.estError && b.sources.length) box.append(h('div', { class: 'banner bad' }, b.estError));
   if (b.est) {
     const e = b.est;
-    box.append(h('div', { class: 'card', id: 'estimate' }, h('h3', {}, 'What to expect'),
+    box.append(h('div', { class: 'card', id: 'estimate' }, h('h2', {}, 'What to expect'),
       h('dl', { class: 'facts' },
         h('dt', {}, 'Index added'), h('dd', {}, e.index_text),
         h('dt', {}, b.inPlace ? 'Size after updating' : 'Size of the new ZIP'), h('dd', {}, e.output_text),
@@ -356,7 +371,8 @@ function renderArchive() {
   const k = a.knowledge;
   const badge = { ready: ['good', 'Searchable'], none: ['warn', 'Not indexed'], incompatible: ['warn', 'Newer index format'], damaged: ['bad', 'Index damaged'] }[k.status];
   root.append(h('div', { class: 'row spread' }, h('div', {}, h('h1', { id: 'h-archive' }, a.name), h('p', { class: 'sub' }, `${plural(a.file_count, 'file', 'files')} · ${fmtBytes(a.size_bytes)} zipped · ${fmtBytes(a.uncompressed_bytes)} unpacked`)),
-    h('span', { class: 'badge ' + badge[0] }, badge[1])));
+    h('div', { class: 'row' }, h('span', { class: 'badge ' + badge[0] }, badge[1]), h('button', { class: 'btn', id: 'extract-all', onclick: () => extractFlow(null) }, 'Extract all files…'))));
+  root.append(h('div', { id: 'extract-status', 'aria-live': 'polite' }));
 
   if (k.status === 'ready') {
     root.append(h('p', { class: 'muted small' }, `${plural(k.documents, 'document', 'documents')} indexed · ${plural(k.chunks, 'passage', 'passages')} · ${plural(k.entities || 0, 'name or date', 'names and dates')} · `,
@@ -421,8 +437,35 @@ function drawPreview(pane) {
   if (!p) { pane.append(h('div', { class: 'card empty' }, 'Select a file to preview it.')); return; }
   pane.append(h('div', { class: 'card' }, h('div', { class: 'row spread' }, h('strong', { class: 'name' }, p.path), h('span', { class: 'muted small' }, fmtBytes(p.size))),
     p.summary ? h('div', { class: 'banner small', 'aria-label': 'Summary' }, h('strong', {}, 'Summary: '), p.summary, p.outline && p.outline.length > 1 ? h('div', { class: 'muted' }, 'Sections: ' + p.outline.slice(0, 8).join(' · ')) : null) : null,
-    p.kind === 'text' ? h('pre', { class: 'preview', tabindex: 0 }, p.text) : h('p', { class: 'muted' }, 'This file is not plain text, so there is no preview. It is still in the ZIP and extracts normally.'),
+    h('div', { class: 'row' }, h('button', { class: 'btn', id: 'extract-one', onclick: () => extractFlow([p.path]) }, 'Extract this file…')),
+    p.kind === 'text' ? h('pre', { class: 'preview', tabindex: 0, 'aria-label': 'File preview' }, p.text) : h('p', { class: 'muted' }, 'This file is not plain text, so there is no preview. It is still in the ZIP and extracts normally.'),
     p.truncated ? h('p', { class: 'small muted' }, 'Showing the first 200 KB.') : null));
+}
+
+// ------------------------------------------------------------------ extract
+let extracting = false;
+/** Copy files out of the open ZIP into a NEW folder the person chooses the location of. `only` = file names, or null for everything. */
+async function extractFlow(only) {
+  if (extracting || !S.archive) return;
+  const parent = await call('pick_folder', { title: only ? 'Choose where to put the extracted file' : 'Choose where to put the extracted files' });
+  if (!parent) return;
+  const box = $('#extract-status'); if (!box) return;
+  extracting = true;
+  const text = h('div', {}, 'Starting…'); const bar = h('div', { class: 'progress', role: 'progressbar', 'aria-label': 'Extraction progress', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': '0' }, h('div', {}));
+  clear(box).append(h('div', { class: 'card' }, text, bar, h('button', { class: 'btn', onclick: () => invoke('cancel_work') }, 'Cancel')));
+  const un = await listen('extract-progress', (e) => {
+    const [done, total] = e.payload; const pct = total ? Math.round(done / total * 100) : 0;
+    text.textContent = `Extracting file ${done} of ${total}…`; bar.firstChild.style.width = pct + '%'; bar.setAttribute('aria-valuenow', String(pct));
+  });
+  try {
+    const r = await invoke('extract_archive', { parent, only });
+    clear(box).append(h('div', { class: 'banner good', role: 'status' },
+      h('strong', {}, `Extracted ${plural(r.files, 'file', 'files')} (${fmtBytes(r.bytes)}).`), ' ', h('span', { class: 'mono small' }, r.folder), ' ',
+      h('button', { class: 'btn', id: 'reveal', onclick: () => call('reveal_path', { path: r.folder }) }, 'Show in folder'),
+      r.skipped_links.length ? h('p', { class: 'small' }, `${plural(r.skipped_links.length, 'link', 'links')} inside the ZIP ${r.skipped_links.length === 1 ? 'was' : 'were'} not recreated, for safety.`) : null));
+  } catch (e) {
+    clear(box).append(h('div', { class: 'banner warn', role: 'alert' }, String(e)));
+  } finally { un(); extracting = false; }
 }
 
 // ---------------------------------------------------------------------- ask
@@ -502,7 +545,7 @@ function fillAnswer(card, a) {
     h('ul', { class: 'small' }, ev.reasons.map((r) => h('li', {}, r)), ev.conflicts.map((c) => h('li', {}, 'Conflict: ' + c)))));
 
   if (a.citations.length) {
-    const box = h('div', {}, h('h3', {}, 'Sources'));
+    const box = h('div', {}, h('h2', {}, 'Sources'));
     for (const c of a.citations) {
       const tag = { verified: ['good', 'verified in the file'], unsupported: ['bad', 'not supported by this file'], unknown: ['bad', 'no such source'] }[c.support];
       box.append(h('div', { class: 'cite' }, h('div', { class: 'row' }, h('strong', {}, `[S${c.n}]`), c.path ? h('button', { class: 'link mono', onclick: () => openSource(c.path) }, c.path) : null,
@@ -543,13 +586,14 @@ async function renderModels() {
   let m;
   try { m = S.models = await call('models'); } catch { return; }
   const hw = m.hardware;
-  root.append(h('div', { class: 'card' }, h('h3', {}, 'This computer'), h('p', { class: 'small' }, hw.summary + ' · ' + fmtBytes(hw.free_disk_bytes) + ' free on the model disk' + (hw.accelerators.length ? ' · ' + hw.accelerators.join(', ') : '')),
+  root.append(h('div', { class: 'card' }, h('h2', {}, 'This computer'), h('p', { class: 'small' }, hw.summary + ' · ' + fmtBytes(hw.free_disk_bytes) + ' free on the model disk' + (hw.accelerators.length ? ' · ' + hw.accelerators.join(', ') : '')),
     h('p', { class: 'small muted' }, `Memory available for a model: ${fmtBytes(hw.model_budget_bytes)} (${hw.budget_explanation}). Stored in ${m.folder}`)));
 
-  const emb = m.models.find((x) => x.kind === 'embedding');
-  const rec = m.models.find((x) => x.recommended);
+  const es = embeddingState(m);
+  const emb = es.offer;
+  const rec = m.models.find((x) => x.recommended && x.kind === 'generation');
   const haveGen = m.models.some((x) => x.kind === 'generation' && ['installed', 'present', 'imported'].includes(x.status));
-  const embNeeded = emb && !['installed', 'present'].includes(emb.status);
+  const embNeeded = emb && !es.ok;
   if (embNeeded || (!haveGen && rec)) {
     const ids = [embNeeded ? emb.id : null, !haveGen && rec ? rec.id : null].filter(Boolean);
     root.append(h('div', { class: 'banner' }, h('strong', {}, 'First-time setup'),
@@ -560,7 +604,7 @@ async function renderModels() {
   if (!m.native_backend) root.append(h('div', { class: 'banner small' }, 'This build of KnowZIP cannot run downloaded models itself yet. It will use a local Ollama server for answers if one is running; downloaded models are stored and verified for when the built-in runtime is available.'));
 
   const dl = h('div', { id: 'dl-progress' }); root.append(dl);
-  const table = h('table', {}, h('thead', {}, h('tr', {}, ['Model', 'Size', 'License', 'Fit on this computer', 'Status', ''].map((x) => h('th', {}, x)))));
+  const table = h('table', {}, h('thead', {}, h('tr', {}, ['Model', 'Size', 'License', 'Fit on this computer', 'Status', 'Actions'].map((x) => h('th', { scope: 'col' }, x)))));
   const body = h('tbody', {}); table.append(body);
   const fitText = { comfortable: ['good', 'Comfortable'], fits: ['accent', 'Fits'], tight: ['warn', 'Tight'], too_large: ['bad', 'Too large'] };
   const statusText = { not_installed: 'Not installed', partial: 'Partly downloaded', present: 'Present (not verified)', installed: 'Installed', corrupt: 'Corrupt', imported: 'Imported' };
@@ -568,11 +612,11 @@ async function renderModels() {
     const installed = ['installed', 'present', 'imported'].includes(r.status);
     const actions = h('div', { class: 'row' });
     if (!installed) actions.append(h('button', { class: 'btn', onclick: () => startDownload([r.id]) }, r.status === 'partial' ? 'Resume' : 'Download…'));
-    if (installed && r.kind === 'generation' && !r.active) actions.append(h('button', { class: 'btn', onclick: () => useModel(r.id) }, 'Use'));
+    if (installed && !r.active && !r.preferred) actions.append(h('button', { class: 'btn', onclick: () => useModel(r.id) }, r.kind === 'embedding' ? 'Use for new indexes' : 'Use'));
     if (installed && r.status !== 'imported') actions.append(h('button', { class: 'btn', onclick: () => verifyModel(r.id) }, 'Verify'));
     if (installed || r.status === 'corrupt') actions.append(h('button', { class: 'btn danger', onclick: () => removeModel(r) }, 'Remove'));
     body.append(h('tr', {},
-      h('td', {}, h('strong', {}, r.name), ' ', h('span', { class: 'muted small' }, r.quantization), r.active ? h('span', { class: 'badge good' }, ' active') : null, r.recommended ? h('span', { class: 'badge accent' }, ' recommended') : null,
+      h('td', {}, h('strong', {}, r.name), ' ', h('span', { class: 'muted small' }, r.quantization), r.active || (r.preferred && installed) ? h('span', { class: 'badge good' }, r.kind === 'embedding' ? ' used for new indexes' : ' active') : null, r.recommended || (r.kind === 'embedding' && r.preferred && !installed) ? h('span', { class: 'badge accent' }, ' recommended') : null,
         h('div', { class: 'small muted' }, r.publisher + ' · ' + r.runtime), r.notes ? h('div', { class: 'small muted' }, r.notes) : null),
       h('td', {}, fmtBytes(r.download_bytes)), h('td', {}, r.license),
       h('td', {}, r.fit ? [h('span', { class: 'badge ' + fitText[r.fit][0] }, fitText[r.fit][1]), h('div', { class: 'small muted' }, 'about ' + fmtBytes(r.memory_bytes) + ' of memory'), r.fit_notes.map((n) => h('div', { class: 'small muted' }, n))] : h('span', { class: 'muted' }, 'n/a')),
@@ -583,7 +627,7 @@ async function renderModels() {
     h('span', { class: 'small muted' }, 'Imported models are not verified against any publisher and their license is unknown.')));
 }
 
-async function startDownload(ids) {
+async function startDownload(ids, { host, after = renderModels } = {}) {
   let plan;
   try { plan = await call('download_plan', { ids }); } catch { return; }
   if (plan.bytes_to_download === 0) { toast('Already downloaded.'); return; }
@@ -596,16 +640,18 @@ async function startDownload(ids) {
     ok: 'Download',
   });
   if (!ok) return;
-  const box = clear($('#dl-progress'));
+  const box = clear(host || $('#dl-progress'));
   const text = h('div', {}, 'Starting…'), bar = h('div', { class: 'progress' }, h('div', {}));
+  bar.setAttribute('role', 'progressbar'); bar.setAttribute('aria-label', 'Download progress'); bar.setAttribute('aria-valuemin', '0'); bar.setAttribute('aria-valuemax', '100'); bar.setAttribute('aria-valuenow', '0');
   box.append(h('div', { class: 'card' }, text, bar, h('button', { class: 'btn', onclick: () => invoke('cancel_download') }, 'Pause')));
   unDl = await listen('download-progress', (e) => {
     const p = e.payload; text.textContent = `${p.model}: ${p.file}  ${fmtBytes(p.overall_done)} of ${fmtBytes(p.overall_total)}`;
-    bar.firstChild.style.width = Math.round(100 * p.overall_done / Math.max(1, p.overall_total)) + '%';
+    const pct = Math.round(100 * p.overall_done / Math.max(1, p.overall_total));
+    bar.firstChild.style.width = pct + '%'; bar.setAttribute('aria-valuenow', String(pct));
   });
   try { await call('download', { ids, confirmedBytes: plan.bytes_to_download }); toast('Downloaded and verified.'); S.settings = null; }
   catch (e) { if (!String(e).includes('cancelled')) toast(String(e), true); else toast('Paused. You can resume later.'); }
-  finally { unDl?.(); renderModels(); }
+  finally { unDl?.(); after(); }
 }
 async function verifyModel(id) { try { const p = await call('verify_model', { id }); toast(p.length ? 'Problem: ' + p.join('; ') : 'Verified: files match their published checksums.', p.length > 0); renderModels(); } catch {} }
 async function useModel(id) { try { await call('use_model', { id }); toast('Now using this model.'); renderModels(); } catch {} }
@@ -620,7 +666,7 @@ async function importGguf() {
   const input = h('input', { type: 'text', id: 'imp-name', value: suggested, 'aria-label': 'Model name' });
   const dlg = $('#confirm');
   const name = await new Promise((resolve) => {
-    clear(dlg).append(h('h3', { id: 'confirm-title' }, 'Import model'), h('p', { class: 'small' }, 'KnowZIP copies the file into its model folder. It checks that it is a GGUF file but cannot verify who made it or what license applies.'), input,
+    clear(dlg).append(h('h2', { id: 'confirm-title' }, 'Import model'), h('p', { class: 'small' }, 'KnowZIP copies the file into its model folder. It checks that it is a GGUF file but cannot verify who made it or what license applies.'), input,
       h('menu', {}, h('button', { class: 'btn', onclick: () => dlg.close('cancel') }, 'Cancel'), h('button', { class: 'btn primary', onclick: () => dlg.close('ok') }, 'Import')));
     dlg.onclose = () => resolve(dlg.returnValue === 'ok' ? input.value.trim() : null); dlg.showModal();
   });
@@ -639,7 +685,7 @@ async function renderSettings() {
   const field = (label, control, hint) => h('div', { class: 'field' }, h('label', { for: control.id }, label), control, hint ? h('div', { class: 'hint' }, hint) : null);
   const folder = h('span', { class: 'mono', id: 's-folder' }, s.model_dir || (m ? m.folder : 'default folder'));
   const form = h('div', { class: 'card' },
-    h('h3', {}, 'Models'),
+    h('h2', {}, 'Models'),
     h('div', { class: 'field' }, h('label', {}, 'Model storage folder'), h('div', { class: 'row' }, folder,
       h('button', { class: 'btn', onclick: async () => { const p = await call('pick_folder', { title: 'Choose where models are stored' }); if (p) { s.model_dir = p; folder.textContent = p; } } }, 'Change…'),
       h('button', { class: 'btn', onclick: () => { s.model_dir = null; folder.textContent = 'default folder'; } }, 'Use default')),
@@ -647,7 +693,7 @@ async function renderSettings() {
     field('Where answers are generated', sel('backend', [['auto', 'Automatic'], ['native', 'Built-in (models downloaded by KnowZIP)'], ['ollama', 'Ollama on this computer']]), m && !m.native_backend ? 'This build has no built-in runtime, so Automatic uses Ollama.' : null),
     field('Ollama model name', h('input', { type: 'text', id: 's-ollama_model', value: s.ollama_model })),
     field('Ollama address', h('input', { type: 'text', id: 's-ollama_endpoint', value: s.ollama_endpoint }), 'Only addresses on this computer are accepted, so your documents are never sent elsewhere.'),
-    h('h3', {}, 'Performance'),
+    h('h2', {}, 'Performance'),
     field('Processor use', sel('performance', [['efficient', 'Efficient (quiet: one core while indexing)'], ['balanced', 'Balanced (two cores while indexing)'], ['maximum', 'Maximum (all cores)']]), 'Applies to building indexes and to answers. Spinning idle threads are always off, because they only wasted battery.'),
     h('div', { class: 'field row' }, h('input', { type: 'checkbox', id: 's-battery_aware', checked: s.battery_aware }), h('label', { for: 's-battery_aware', style: null }, 'Use one processor core for indexing while on battery power or in low power mode')),
     field('Free models from memory after (minutes without use)', num('unload_after_minutes', 0, 720), '0 keeps the models loaded until you quit. They reload automatically the next time they are needed.'),
@@ -701,13 +747,14 @@ async function renderSettings() {
   };
   drawAccel();
 
+  root.append(h('div', { class: 'card' }, h('h2', {}, 'First-run setup'), h('p', { class: 'small' }, 'Go through the welcome steps again: models, answers and easy access.'), h('button', { class: 'btn', id: 'rerun-setup', onclick: () => { setupState.step = 0; show('setup'); } }, 'Run setup again')));
   const finderBox = h('div', { class: 'card', id: 'finder-action' });
   root.append(finderBox);
   const drawFinder = async () => {
     try {
       const f = await call('finder_action_status');
       if (!f.supported) { finderBox.hidden = true; return; }
-      clear(finderBox).append(h('h3', {}, 'Finder right-click menu'),
+      clear(finderBox).append(h('h2', {}, 'Finder right-click menu'),
         h('p', { class: 'small' }, f.installed ? `Installed. In Finder, right-click files or folders and choose Quick Actions, then "${f.menu_title}".` : `Adds "${f.menu_title}" to Finder's right-click menu (under Quick Actions), so you can start a new KnowZIP from the files you selected. It only opens KnowZIP with those files; nothing runs until you choose it.`),
         h('button', { class: 'btn', id: 'finder-toggle', onclick: async () => { try { await call('finder_action_set', { enabled: !f.installed }); } finally { drawFinder(); } } }, f.installed ? 'Remove from Finder' : 'Add to Finder'),
         h('p', { class: 'small muted' }, 'You can also drag files, folders or a ZIP onto the KnowZIP window or its Dock icon, or use Open With on a ZIP.'));
@@ -722,7 +769,7 @@ async function renderSettings() {
       const c = await call('cli_tool_status');
       if (!c.supported) { cliBox.hidden = true; return; }
       const set = async (enabled) => { try { await call('cli_tool_set', { enabled }); } finally { drawCli(); } };
-      clear(cliBox).append(h('h3', {}, 'Command line'),
+      clear(cliBox).append(h('h2', {}, 'Command line'),
         h('p', { class: 'small' }, c.installed
           ? (c.stale ? `The command at ${c.link} points to an older or moved copy of KnowZIP. Reinstall to fix it.` : `Installed at ${c.link}. Open a new Terminal window and type: knowzip --help`)
           : 'Adds a "knowzip" command to Terminal, so you can build, index, search and ask from the command line. It is only a link to this app: nothing else is installed and no administrator password is needed.'),
@@ -734,22 +781,93 @@ async function renderSettings() {
   };
   drawCli();
 
-  root.append(h('div', { class: 'card' }, h('h3', {}, 'Privacy'),
+  root.append(h('div', { class: 'card' }, h('h2', {}, 'Privacy'),
     h('ul', { class: 'small' },
       h('li', {}, 'Your documents, questions and answers are processed on this computer only.'),
       h('li', {}, 'No account, no analytics, no tracking.'),
       h('li', {}, 'The only internet use is downloading models from Hugging Face, and only after you confirm the download. A local Ollama server, if you use one, runs on this computer.'),
       h('li', {}, 'Files inside a ZIP are never opened or run, and links inside them are never followed.'))));
 
-  const cacheBox = h('div', { class: 'card' }, h('h3', {}, 'Cache'));
+  const cacheBox = h('div', { class: 'card' }, h('h2', {}, 'Cache'));
   root.append(cacheBox);
   const drawCache = async () => {
     const c = await call('cache_info');
-    clear(cacheBox).append(h('h3', {}, 'Cache'), h('p', { class: 'small' }, `${plural(c.partial_files, 'unfinished download', 'unfinished downloads')} (${fmtBytes(c.partial_download_bytes)}) · ${plural(c.recent_archives, 'recent archive', 'recent archives')} remembered`),
+    clear(cacheBox).append(h('h2', {}, 'Cache'), h('p', { class: 'small' }, `${plural(c.partial_files, 'unfinished download', 'unfinished downloads')} (${fmtBytes(c.partial_download_bytes)}) · ${plural(c.recent_archives, 'recent archive', 'recent archives')} remembered`),
       h('button', { class: 'btn', onclick: async () => { if (await confirmDialog({ title: 'Clear cache?', body: 'Unfinished downloads are deleted (finished models are kept) and the recent list is emptied.', ok: 'Clear' })) { await call('clear_cache'); S.settings = null; drawCache(); } } }, 'Clear cache…'));
   };
   drawCache();
   root.append(h('div', { class: 'card small muted' }, 'KnowZIP 0.1.0 · built-in model runtime: ' + (m ? (m.native_backend ? 'yes' : 'no') : 'unknown')));
+}
+
+// ------------------------------------------------------------- first-run setup
+const SETUP_STEPS = ['Welcome', 'Search by meaning', 'Answers', 'Easy access', 'Ready'];
+const setupState = { step: 0 };
+
+async function finishSetup() {
+  S.settings = await call('get_settings');
+  if (!S.settings.onboarded) S.settings = await call('set_settings', { settings: { ...S.settings, onboarded: true } });
+}
+async function leaveSetup(to) { try { await finishSetup(); } catch { /* shown */ } show(to); }
+
+async function renderSetup() {
+  const root = clear($('#screen-setup'));
+  const i = setupState.step, total = SETUP_STEPS.length;
+  const m = S.models = await call('models').catch(() => S.models);
+  const next = () => { setupState.step = Math.min(total - 1, setupState.step + 1); renderSetup(); };
+  const back = () => { setupState.step = Math.max(0, setupState.step - 1); renderSetup(); };
+  root.append(h('p', { class: 'small muted', id: 'setup-progress' }, `Step ${i + 1} of ${total}: ${SETUP_STEPS[i]}`),
+    h('h1', { id: 'h-setup', tabindex: '-1' }, ['Welcome to KnowZIP', 'Search by meaning', 'Answers to your questions', 'Open files faster', 'You are ready'][i]));
+  const body = h('div', { class: 'card' }); root.append(body);
+  const dl = h('div', { id: 'setup-dl', 'aria-live': 'polite' });
+  const es = embeddingState(m);
+  const emb = es.offer, embOk = es.ok;
+  const gens = m ? m.models.filter((x) => x.kind === 'generation') : [];
+  const haveGen = gens.some((x) => ['installed', 'present', 'imported'].includes(x.status));
+  const rec = m && m.models.find((x) => x.recommended);
+
+  if (i === 0) {
+    body.append(h('p', {}, 'KnowZIP lets you ask questions about the files inside a ZIP and get answers with sources you can check.'),
+      h('ul', {}, h('li', {}, 'Everything runs on this computer. Your files, questions and answers are never sent anywhere.'),
+        h('li', {}, 'No account and no tracking.'),
+        h('li', {}, 'The only internet use is downloading models, and only after you see the size and say yes.'),
+        h('li', {}, 'Your original files and ZIPs are not changed unless you explicitly choose to.')),
+      h('p', { class: 'small muted' }, 'This takes about a minute. You can skip any step and change everything later in Settings and Models.'));
+  } else if (i === 1) {
+    body.append(h('p', {}, 'Keyword search always works. Search by meaning also finds passages that use different words than your question, and works across languages. It needs a small model.'),
+      embOk ? h('p', {}, h('span', { class: 'badge good' }, 'Installed'), ' ', es.used.name, ' is ready.')
+        : (emb ? h('div', {}, h('p', {}, `${emb.name}: ${fmtBytes(emb.download_bytes)}, license ${emb.license}.`), emb.notes ? h('p', { class: 'small muted' }, emb.notes.split('. ').slice(0, 2).join('. ') + '.') : null, h('button', { class: 'btn primary', id: 'setup-get-embedding', onclick: () => startDownload([emb.id], { host: dl, after: renderSetup }) }, 'Download…'),
+          h('p', { class: 'small muted' }, 'You will be asked to confirm before anything downloads. Skip this step to use keyword search only.')) : h('p', { class: 'muted' }, 'Model information is unavailable right now.')), dl);
+  } else if (i === 2) {
+    const active = gens.find((x) => x.active);
+    body.append(h('p', {}, 'To write answers, KnowZIP can run a language model on this computer. Without one, you still see the matching passages from your files, and you can use a local Ollama server if you have one.'),
+      haveGen ? h('p', {}, h('span', { class: 'badge good' }, 'Ready'), ' ', active ? `${active.name} (${active.quantization}) is selected.` : 'A model is installed.')
+        : (rec && m.native_backend ? h('div', {}, h('p', {}, h('strong', {}, rec.name), ` ${rec.quantization}: ${fmtBytes(rec.download_bytes)}, license ${rec.license}. Recommended for this computer (about ${fmtBytes(rec.memory_bytes)} of memory).`),
+          h('button', { class: 'btn primary', id: 'setup-get-answer', onclick: () => startDownload([rec.id], { host: dl, after: renderSetup }) }, 'Download…'),
+          h('p', { class: 'small muted' }, 'Larger models are in Models. Skip this step to see passages only, or use Ollama.'))
+          : h('p', { class: 'muted' }, m && !m.native_backend ? 'This build uses a local Ollama server for answers when one is running, and otherwise shows passages only.' : 'No model is recommended for this computer. You can still see matching passages.')), dl);
+  } else if (i === 3) {
+    body.append(h('p', {}, 'You can also drag a ZIP, files or folders onto the KnowZIP window or its icon, and use Open With on a ZIP.'));
+    const options = h('div', { id: 'setup-access' }); body.append(options);
+    (async () => {
+      const [f, c] = await Promise.all([invoke('finder_action_status').catch(() => null), invoke('cli_tool_status').catch(() => null)]);
+      const toggle = (label, hint, state, cmd, id) => h('div', { class: 'field row' }, h('input', { type: 'checkbox', id, checked: state.installed, onchange: async (e) => { try { await invoke(cmd, { enabled: e.target.checked }); } catch (er) { toast(String(er), true); e.target.checked = !e.target.checked; } } }), h('label', { for: id, style: null }, label), h('div', { class: 'hint small muted' }, hint));
+      if (f && f.supported) options.append(toggle('Add "Create KnowZIP" to the Finder right-click menu', 'Right-click files or folders, then Quick Actions.', f, 'finder_action_set', 'setup-finder'));
+      if (c && c.supported) options.append(toggle('Add the "knowzip" command to Terminal', 'A link to this app. No administrator password needed.', c, 'cli_tool_set', 'setup-cli'));
+      if (!options.children.length) options.append(h('p', { class: 'muted small' }, 'Nothing to set up on this computer. Drag and drop works everywhere.'));
+    })();
+  } else {
+    const rows = [['Search by meaning', embOk ? 'Ready' : 'Not installed (keyword search only)'], ['Answers', haveGen ? 'Local model ready' : 'Passages only, or Ollama if running']];
+    body.append(h('p', {}, 'Setup is done. Here is where things stand:'), h('dl', { class: 'facts' }, rows.flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])),
+      h('p', { class: 'small muted' }, 'You can change any of this in Settings and Models, and run this setup again from Settings.'),
+      h('div', { class: 'row' }, h('button', { class: 'btn primary', id: 'setup-open', onclick: async () => { await finishSetup().catch(() => {}); openZip(); } }, 'Open a ZIP…'),
+        h('button', { class: 'btn', id: 'setup-create', onclick: async () => { await finishSetup().catch(() => {}); startCreate([]); } }, 'Create a KnowZIP…'),
+        h('button', { class: 'btn', id: 'setup-home', onclick: () => leaveSetup('home') }, 'Go to Home')));
+  }
+  root.append(h('div', { class: 'row spread' },
+    h('button', { class: 'link', id: 'setup-skip', onclick: () => leaveSetup('home') }, i === total - 1 ? '' : 'Skip setup'),
+    h('div', { class: 'row' }, i > 0 ? h('button', { class: 'btn', id: 'setup-back', onclick: back }, 'Back') : null,
+      i < total - 1 ? h('button', { class: 'btn primary', id: 'setup-next', onclick: next }, i === 0 ? 'Get started' : 'Next') : null)));
+  const heading = $('#h-setup'); if (heading) heading.focus({ preventScroll: true });
 }
 
 // --------------------------------------------------- dropped and opened items
@@ -776,4 +894,11 @@ async function wireIncoming() {
 
 // --------------------------------------------------------------------- boot
 show('home');
-wireIncoming();
+(async () => {
+  await wireIncoming();
+  try {
+    S.settings = await call('get_settings');
+    // First run: show the setup, unless the app was just opened with a file to work on.
+    if (!S.settings.onboarded && S.screen === 'home' && !S.archive && !S.build) { setupState.step = 0; show('setup'); }
+  } catch { /* shown */ }
+})();

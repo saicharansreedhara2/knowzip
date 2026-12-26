@@ -3,6 +3,33 @@
 
 #![forbid(unsafe_code)]
 
+/// `println!` and `print!` that treat a closed pipe (`knowzip ... | head`) as a
+/// normal early exit instead of a panic. Defined first so every use below picks it up.
+macro_rules! println {
+    ($($t:tt)*) => {{
+        use std::io::Write;
+        if let Err(e) = writeln!(std::io::stdout().lock(), $($t)*) {
+            output_failed(&e);
+        }
+    }};
+}
+macro_rules! print {
+    ($($t:tt)*) => {{
+        use std::io::Write;
+        if let Err(e) = write!(std::io::stdout().lock(), $($t)*) {
+            output_failed(&e);
+        }
+    }};
+}
+
+fn output_failed(e: &std::io::Error) -> ! {
+    if e.kind() == std::io::ErrorKind::BrokenPipe {
+        std::process::exit(0);
+    }
+    eprintln!("error: cannot write output: {e}");
+    std::process::exit(1);
+}
+
 use std::{
     path::PathBuf,
     process::ExitCode,
@@ -52,14 +79,24 @@ impl From<AccelArg> for EmbedAccel {
     }
 }
 
-fn model_dir(opt: &Option<PathBuf>) -> PathBuf {
-    opt.clone().unwrap_or_else(|| {
-        PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache/knowzip/models/multilingual-e5-small-int8")
-    })
+/// Where the embedding model lives: `--model-dir` if given, else the installed model that made the
+/// archive's vectors (`revision`), else the preferred installed one, else the 8-bit default location.
+fn model_dir(opt: &Option<PathBuf>, revision: Option<&str>) -> PathBuf {
+    if let Some(d) = opt {
+        return d.clone();
+    }
+    let (store, catalog) = (mm::ModelStore::new(mm::default_root()), mm::Catalog::builtin());
+    let entry = revision
+        .and_then(|r| mm::embedding_for_revision(&store, &catalog, r))
+        .or_else(|| if revision.is_none() { mm::preferred_embedding(&store, &catalog) } else { None });
+    match entry {
+        Some(m) => store.model_dir(&m.id),
+        None => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache/knowzip/models/multilingual-e5-small-int8"),
+    }
 }
 
-fn load_embedder(opt: &Option<PathBuf>, accel: EmbedAccel) -> Result<E5Embedder, Box<dyn std::error::Error>> {
-    let dir = model_dir(opt);
+fn load_embedder(opt: &Option<PathBuf>, accel: EmbedAccel, revision: Option<&str>) -> Result<E5Embedder, Box<dyn std::error::Error>> {
+    let dir = model_dir(opt, revision);
     eprintln!("Loading embedding model from {}", dir.display());
     let emb = E5Embedder::load_with(&dir, E5Options { accel, ..Default::default() })?;
     if emb.accelerator() != accel {
@@ -425,7 +462,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 None if src.len() == 2 && !src[1].exists() => src.pop().expect("two paths"),
                 None => return Err("say where to save the result: knowzip build SRC... -o OUT.zip".into()),
             };
-            let emb = embed.then(|| load_embedder(&cli.model_dir, cli.embed_accel.into())).transpose()?;
+            let emb = embed.then(|| load_embedder(&cli.model_dir, cli.embed_accel.into(), None)).transpose()?;
             let e = emb.as_ref().map(|e| e as &dyn Embedder);
             let stats = run_build(|opts, reg, cancel, prog| knowzip_indexer::build_from_selection(&src, &out, opts, reg, e, cancel, prog))?;
             report(&out, &stats);
@@ -450,7 +487,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             }
         }
         Cmd::Index { zip, out, embed, in_place } => {
-            let emb = embed.then(|| load_embedder(&cli.model_dir, cli.embed_accel.into())).transpose()?;
+            let emb = embed.then(|| load_embedder(&cli.model_dir, cli.embed_accel.into(), None)).transpose()?;
             let e = emb.as_ref().map(|e| e as &dyn Embedder);
             if in_place {
                 eprintln!("Updating {} in place (the original entries are not rewritten; a journal allows undoing a failed update).", zip.display());
@@ -477,7 +514,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 return Err("archive has no valid knowledge layer (run `knowzip index` first)".into());
             };
             let cat = Catalog::open_from_archive(&zip, &limits)?;
-            let embedder = manifest.embedding.is_some().then(|| load_embedder(&cli.model_dir, cli.embed_accel.into())).transpose()?;
+            let embedder = manifest.embedding.as_ref().map(|e| load_embedder(&cli.model_dir, cli.embed_accel.into(), Some(&e.revision))).transpose()?;
             let searcher = match embedder.as_ref() {
                 Some(e) => Some(VectorSearcher::open(&zip, &limits, e)?),
                 None => None,
@@ -618,7 +655,8 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 return Err("archive has no embeddings; rebuild with --embed".into());
             }
             let lexical = mode == Mode::Keyword;
-            let embedder = (has_vectors && !lexical).then(|| load_embedder(&cli.model_dir, cli.embed_accel.into())).transpose()?;
+            let revision = match &status { Status::Valid(m) => m.embedding.as_ref().map(|e| e.revision.clone()), _ => None };
+            let embedder = (has_vectors && !lexical).then(|| load_embedder(&cli.model_dir, cli.embed_accel.into(), revision.as_deref())).transpose()?;
             let searcher = match embedder.as_ref() {
                 Some(e) => Some(VectorSearcher::open(&zip, &limits, e)?),
                 None => None,

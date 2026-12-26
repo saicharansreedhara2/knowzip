@@ -64,3 +64,8 @@ Models are loaded on first use and freed after a configurable idle time (default
 
 ## The `knowzip` command
 Settings > Command line adds a link named `knowzip` (in `/usr/local/bin` if writable, otherwise `~/.local/bin`, with the PATH line to add) that points at the app itself. The app checks the name it was started under and behaves as the command line tool when it is `knowzip`, so no second program is shipped. It never replaces a different program named `knowzip`, and Remove only deletes links it made. macOS and Linux only; Windows would need a console-subsystem helper.
+
+## First-run setup, extracting, and accessibility
+* **First run:** a five-step setup (welcome and privacy, search by meaning, answers, Finder and command-line shortcuts, done). Every download shows its size and license first, any step can be skipped, and it can be run again from Settings. If the app is opened with a file, the setup waits until next time.
+* **Extract:** *Extract all files* (Archive) and *Extract this file* (preview) copy files into a **new folder** next to where you choose, named after the ZIP and numbered if taken, with progress and Cancel; nothing existing is touched, a failed or cancelled extraction removes what it started, and links inside ZIPs are never recreated.
+* **Accessibility:** automated checks (axe-core over every screen and the dialogs, heading order, focus moving to the new screen's heading, progress bars with values, errors announced as alerts, shortcut hints hidden from screen readers, WCAG AA contrast on both themes, reduced-motion respected) run with the UI tests. This is **not** a substitute for a session with VoiceOver or NVDA by a screen-reader user, which has not been done.

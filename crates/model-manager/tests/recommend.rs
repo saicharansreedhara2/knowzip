@@ -22,11 +22,12 @@ fn builtin_catalog_is_valid_and_complete() {
     assert!(c.validate().is_ok());
     assert!(c.of_kind(Kind::Generation).count() >= 5);
     assert!(c.get("multilingual-e5-small-int8").is_some_and(|m| m.kind == Kind::Embedding && m.license == "mit"));
+    assert!(c.get("multilingual-e5-small-fp16").is_some_and(|m| m.kind == Kind::Embedding && m.license == "mit"));
     let d: Vec<_> = c.models.iter().filter(|m| m.tier == Tier::Default && m.kind == Kind::Generation).collect();
     assert_eq!(d.len(), 1, "exactly one default generation model");
     assert!(d[0].id.starts_with("qwen3-0.6b"));
     for m in &c.models {
-        assert!(!m.license.is_empty() && m.verified == "2026-12-25");
+        assert!(!m.license.is_empty() && (m.verified == "2026-12-25" || m.verified == "2026-12-26"));
         for f in &m.files {
             assert!(f.url.contains(&m.source.revision), "{} must be pinned to its revision", f.name);
         }

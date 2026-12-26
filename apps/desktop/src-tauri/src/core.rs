@@ -25,8 +25,25 @@ use knowzip_verifier::{verify, Depth, Status};
 use crate::dto::*;
 use crate::settings::{Backend, Gpu, Performance, Settings};
 
-/// The embedding model every semantic archive needs (catalogue id).
-pub const EMBEDDING_ID: &str = "multilingual-e5-small-int8";
+/// The embedding model offered first to new installs (catalogue id). Archives remember which build made
+/// their vectors, and the matching installed variant is used for each.
+pub const EMBEDDING_ID: &str = mm::RECOMMENDED_EMBEDDING;
+
+/// `parent/stem`, or `parent/stem (2)` and so on; creates and returns the empty folder.
+fn unique_folder(parent: &Path, stem: &str) -> std::io::Result<PathBuf> {
+    fs::create_dir_all(parent)?;
+    let clean: String = stem.chars().map(|c| if matches!(c, '/' | '\\' | ':' | '\0') { '_' } else { c }).collect();
+    for n in 1..10_000 {
+        let name = if n == 1 { clean.clone() } else { format!("{clean} ({n})") };
+        let p = parent.join(name);
+        match fs::create_dir(&p) {
+            Ok(()) => return Ok(p),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::other("could not find a free folder name"))
+}
 
 /// Watches embedding progress events to measure real speed.
 #[derive(Default)]
@@ -65,6 +82,8 @@ pub struct Session {
     pub dto: ArchiveDto,
     catalog: Option<Mutex<Catalog>>,
     vectors: Option<Arc<VectorStore>>,
+    /// The installed embedding model that made this archive's vectors (None: keyword search only).
+    embed_id: Option<String>,
 }
 
 pub struct Core {
@@ -80,7 +99,7 @@ pub struct Core {
 }
 
 /// The loaded embedding model with the mode and hardware it was loaded for.
-type LoadedEmbedder = ((Performance, EmbedAccel), Arc<E5Embedder>);
+type LoadedEmbedder = ((Performance, EmbedAccel, String), Arc<E5Embedder>);
 
 /// Marks a long job as running so its models are not unloaded under it.
 pub struct JobGuard<'a>(&'a Core);
@@ -318,7 +337,7 @@ impl Core {
             semantic: SemanticDto { in_archive: false, model: None, available: false, note: None },
             unsupported: vec![],
         };
-        let (mut catalog, mut vectors) = (None, None);
+        let (mut catalog, mut vectors, mut embed_id) = (None, None, None::<String>);
         match verify(path, Depth::Quick, &limits).map_err(err)? {
             Status::NoKnowledgeLayer => {}
             Status::Incompatible(why) => {
@@ -339,14 +358,24 @@ impl Core {
                 catalog = Some(Mutex::new(Catalog::open_from_archive(path, &limits).map_err(err)?));
                 if let Some(e) = &m.embedding {
                     knowledge.semantic = SemanticDto { in_archive: true, model: Some(format!("{} ({}d)", e.model, e.dimensions)), available: false, note: None };
-                    match self.query_embedder() {
-                        Ok(emb) if e.is_compatible_with(&emb.info()) => {
-                            let bytes = read_entry(path, VECTORS_PATH, &limits.with_max_entry_size(knowzip_knowledge::MAX_VECTOR_BYTES)).map_err(err)?;
-                            vectors = Some(Arc::new(VectorStore::from_bytes(&bytes).map_err(err)?));
-                            knowledge.semantic.available = true;
+                    let (store, cat) = (self.store(), mm::Catalog::builtin());
+                    match mm::embedding_for_revision(&store, &cat, &e.revision) {
+                        Some(entry) => match self.ensure_embedder(self.settings().performance, &entry.id) {
+                            Ok(emb) if e.is_compatible_with(&emb.info()) => {
+                                let bytes = read_entry(path, VECTORS_PATH, &limits.with_max_entry_size(knowzip_knowledge::MAX_VECTOR_BYTES)).map_err(err)?;
+                                vectors = Some(Arc::new(VectorStore::from_bytes(&bytes).map_err(err)?));
+                                embed_id = Some(entry.id.clone());
+                                knowledge.semantic.available = true;
+                            }
+                            Ok(_) => knowledge.semantic.note = Some("This archive's vectors do not match the installed embedding model, so search by meaning is off. Keyword search still works.".into()),
+                            Err(why) => knowledge.semantic.note = Some(format!("Search by meaning is off: {why} Keyword search still works.")),
+                        },
+                        None => {
+                            knowledge.semantic.note = Some(match mm::catalog_entry_for_revision(&cat, &e.revision) {
+                                Some(m) => format!("This archive's search by meaning was built with {} ({}). Install it in Models to use it; keyword search still works.", m.name, m.quantization),
+                                None => "This archive was indexed with an embedding model this version does not know, so search by meaning is off. Keyword search still works.".into(),
+                            });
                         }
-                        Ok(_) => knowledge.semantic.note = Some("This archive was indexed with a different embedding model, so search by meaning is off. Keyword search still works.".into()),
-                        Err(why) => knowledge.semantic.note = Some(format!("Search by meaning is off: {why} Keyword search still works.")),
                     }
                 }
             }
@@ -360,7 +389,7 @@ impl Core {
             entries,
             knowledge,
         };
-        *self.session.lock().unwrap() = Some(Arc::new(Session { path: path.to_path_buf(), dto: dto.clone(), catalog, vectors }));
+        *self.session.lock().unwrap() = Some(Arc::new(Session { path: path.to_path_buf(), dto: dto.clone(), catalog, vectors, embed_id }));
         {
             let mut s = self.settings.lock().unwrap();
             s.note_recent(path);
@@ -371,6 +400,26 @@ impl Core {
 
     fn session(&self) -> CoreResult<Arc<Session>> {
         self.session.lock().unwrap().clone().ok_or_else(|| "open a ZIP file first".to_string())
+    }
+
+    /// Extract the open ZIP (or just `only`) into a **new folder** inside `parent`, named after the
+    /// ZIP and numbered if that name is taken, so nothing existing is ever touched or mixed with.
+    pub fn extract(&self, parent: &Path, only: Option<&[String]>, on_progress: &mut dyn FnMut(usize, usize), cancel: &AtomicBool) -> CoreResult<ExtractDto> {
+        let s = self.session()?;
+        let stem = s.path.file_stem().map_or_else(|| "extracted".to_string(), |n| n.to_string_lossy().into_owned());
+        let folder = unique_folder(parent, &stem).map_err(err)?;
+        let opts = knowzip_archive::ExtractOptions::default();
+        match knowzip_archive::extract_selected(&s.path, &folder, only, &opts, cancel, on_progress) {
+            Ok(r) => Ok(ExtractDto { folder: folder.to_string_lossy().into_owned(), files: r.files, bytes: r.bytes, skipped_links: r.skipped_symlinks }),
+            Err(e) => {
+                // A failed or cancelled extraction leaves nothing half-done behind that we created.
+                let _ = fs::remove_dir_all(&folder);
+                Err(match e {
+                    knowzip_archive::Error::Cancelled => "Extraction was cancelled; nothing was kept.".to_string(),
+                    other => format!("Extraction stopped: {other}. Nothing was kept."),
+                })
+            }
+        }
     }
 
     pub fn close_archive(&self) {
@@ -404,7 +453,12 @@ impl Core {
     fn with_search<T>(&self, f: impl FnOnce(&Catalog, Option<&VectorSearcher<'_>>) -> CoreResult<T>) -> CoreResult<T> {
         let s = self.session()?;
         let cat = s.catalog.as_ref().ok_or("this ZIP has no search index yet; build one first")?.lock().unwrap();
-        match (&s.vectors, self.embedder.lock().unwrap().clone().map(|(_, e)| e)) {
+        // The model that made this archive's vectors, reloaded if it was freed while idle.
+        let emb = match (&s.vectors, &s.embed_id) {
+            (Some(_), Some(id)) => self.ensure_embedder_cached(id).ok(),
+            _ => None,
+        };
+        match (&s.vectors, emb) {
             (Some(store), Some(emb)) => {
                 self.touch();
                 let searcher = VectorSearcher::with_store(store.clone(), &*emb);
@@ -429,35 +483,44 @@ impl Core {
 
     // --------------------------------------------------------------- Q&A
 
-    /// The cached embedder if one is loaded (whatever mode it was loaded for), else load one.
-    fn query_embedder(&self) -> Result<Arc<E5Embedder>, String> {
-        if let Some((_, e)) = self.embedder.lock().unwrap().clone() {
-            self.touch();
-            return Ok(e);
+    /// The embedding model `id`, from memory if it is loaded (in whatever mode), else loaded now.
+    fn ensure_embedder_cached(&self, id: &str) -> Result<Arc<E5Embedder>, String> {
+        if let Some(((_, _, loaded), e)) = self.embedder.lock().unwrap().clone() {
+            if loaded == id {
+                self.touch();
+                return Ok(e);
+            }
         }
-        self.ensure_embedder(self.settings().performance)
+        self.ensure_embedder(self.settings().performance, id)
     }
 
-    /// An embedder loaded for exactly `mode` (reloaded if it was loaded for another).
-    fn ensure_embedder(&self, mode: Performance) -> Result<Arc<E5Embedder>, String> {
+    /// The embedding model `id` loaded for exactly `mode` and the chosen hardware (reloaded if it differs).
+    fn ensure_embedder(&self, mode: Performance, id: &str) -> Result<Arc<E5Embedder>, String> {
         let accel = self.settings().embed_accel;
-        if let Some((m, e)) = self.embedder.lock().unwrap().clone() {
-            if m == (mode, accel) {
+        let key = (mode, accel, id.to_string());
+        if let Some((k, e)) = self.embedder.lock().unwrap().clone() {
+            if k == key {
                 self.touch();
                 return Ok(e);
             }
         }
         let store = self.store();
         let catalog = mm::Catalog::builtin();
-        let entry = catalog.get(EMBEDDING_ID).expect("embedding model is in the catalogue");
+        let entry = catalog.get(id).ok_or_else(|| format!("unknown embedding model {id}"))?;
         if !matches!(store.status(entry), mm::Status::Installed | mm::Status::Present) {
-            return Err("the embedding model is not installed (open Models and install \"multilingual-e5-small\").".into());
+            return Err(format!("the embedding model {} is not installed (open Models and install it).", entry.name));
         }
         let opts = knowzip_inference::E5Options { accel, coreml_cache: Some(self.dir.join("coreml-cache")), ..Settings::embed_options(mode) };
-        let e = Arc::new(E5Embedder::load_with(&store.model_dir(EMBEDDING_ID), opts).map_err(err)?);
-        *self.embedder.lock().unwrap() = Some(((mode, accel), e.clone()));
+        let e = Arc::new(E5Embedder::load_with(&store.model_dir(id), opts).map_err(err)?);
+        *self.embedder.lock().unwrap() = Some((key, e.clone()));
         self.touch();
         Ok(e)
+    }
+
+    /// The embedding model for new indexes: the one chosen in Models, else the recommended one, else any installed.
+    fn preferred_embedding_id(&self) -> Result<String, String> {
+        let (store, catalog) = (self.store(), mm::Catalog::builtin());
+        mm::preferred_embedding(&store, &catalog).map(|m| m.id.clone()).ok_or_else(|| "the embedding model is not installed (open Models and install \"multilingual-e5-small\").".to_string())
     }
 
     /// Pick a generation backend according to the settings.
@@ -595,7 +658,8 @@ impl Core {
             return Ok(None);
         }
         let (mode, _) = self.effective_performance();
-        self.ensure_embedder(mode).map(Some)
+        let id = self.preferred_embedding_id()?;
+        self.ensure_embedder(mode, &id).map(Some)
     }
 
     fn build_options(&self) -> BuildOptions {
@@ -769,6 +833,7 @@ impl Core {
         let hw = hwd::detect(&root);
         let ctx = self.settings().context_tokens.max(2048) as u64 * 2;
         let rec = mm::recommend(&catalog, &hw, ctx.max(4096));
+        let preferred_embedding = mm::preferred_embedding(&store, &catalog).map(|m| m.id.clone()).or_else(|| Some(mm::RECOMMENDED_EMBEDDING.to_string()));
         let mut rows: Vec<ModelRowDto> = catalog
             .models
             .iter()
@@ -782,6 +847,7 @@ impl Core {
                 };
                 let a = rec.ranked.iter().find(|a| a.id == m.id);
                 ModelRowDto {
+                    preferred: m.kind == mm::Kind::Embedding && preferred_embedding.as_deref() == Some(m.id.as_str()),
                     id: m.id.clone(),
                     kind: format!("{:?}", m.kind).to_lowercase(),
                     name: m.name.clone(),
@@ -810,6 +876,7 @@ impl Core {
             .collect();
         for c in store.custom_models() {
             rows.push(ModelRowDto {
+                preferred: false,
                 id: c.id.clone(),
                 kind: "generation".into(),
                 name: c.display_name.clone(),

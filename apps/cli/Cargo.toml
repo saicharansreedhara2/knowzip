@@ -34,3 +34,6 @@ metal = ["llama", "knowzip-inference/metal"]
 cuda = ["llama", "knowzip-inference/cuda"]
 vulkan = ["llama", "knowzip-inference/vulkan"]
 directml = ["knowzip-inference/directml"]
+
+[dev-dependencies]
+tempfile = "3.27.0"

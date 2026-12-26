@@ -2,6 +2,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{BufReader, Read, Write},
     path::Path,
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 use zip::ZipArchive;
@@ -43,16 +44,53 @@ fn copy_limited(src: &mut impl Read, dst: &mut impl Write, limit: u64) -> Result
 /// Extract an archive into `dest` (created if needed). Existing files are
 /// never overwritten. Entries are validated before anything is written.
 pub fn extract_all(archive: &Path, dest: &Path, opts: &ExtractOptions) -> Result<ExtractReport> {
-    inspect(archive, &opts.limits)?; // full validation up front
+    extract_selected(archive, dest, None, opts, &AtomicBool::new(false), &mut |_, _| {})
+}
+
+/// Like `extract_all`, optionally limited to `only` (file names, or folder
+/// names whose contents are wanted), with progress `(files done, files total)`
+/// and cancellation. A name in `only` that is not in the archive is an error,
+/// before anything is written.
+pub fn extract_selected(
+    archive: &Path,
+    dest: &Path,
+    only: Option<&[String]>,
+    opts: &ExtractOptions,
+    cancel: &AtomicBool,
+    on_progress: &mut dyn FnMut(usize, usize),
+) -> Result<ExtractReport> {
+    let info = inspect(archive, &opts.limits)?; // full validation up front
+    let wanted: Option<Vec<String>> = match only {
+        Some(names) => Some(names.iter().map(|n| normalize_entry_name(n).map(|n| n.trim_end_matches('/').to_string())).collect::<Result<_>>()?),
+        None => None,
+    };
+    let is_wanted = |name: &str| match &wanted {
+        None => true,
+        Some(w) => w.iter().any(|x| name == x || name.strip_prefix(x.as_str()).is_some_and(|r| r.starts_with('/'))),
+    };
+    if let Some(w) = &wanted {
+        for x in w {
+            if !info.entries.iter().any(|e| !e.is_dir && (e.name == *x || e.name.strip_prefix(x.as_str()).is_some_and(|r| r.starts_with('/')))) {
+                return Err(Error::NotFound(x.clone()));
+            }
+        }
+    }
+    let total = info.entries.iter().filter(|e| !e.is_dir && !e.is_symlink && (opts.include_knowzip || !e.is_knowzip) && is_wanted(&e.name)).count();
     fs::create_dir_all(dest)?;
     let dest = dest.canonicalize()?;
     let mut zip = ZipArchive::new(BufReader::new(File::open(archive)?))?;
     let mut report = ExtractReport::default();
 
     for i in 0..zip.len() {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
         let mut f = zip.by_index(i)?;
         let name = normalize_entry_name(&f.name()?)?;
         if !opts.include_knowzip && is_knowzip_path(&name) {
+            continue;
+        }
+        if !is_wanted(&name) {
             continue;
         }
         if f.is_symlink() {
@@ -64,7 +102,9 @@ pub fn extract_all(archive: &Path, dest: &Path, opts: &ExtractOptions) -> Result
             return Err(Error::UnsafePath(name));
         }
         if f.is_dir() {
-            fs::create_dir_all(&target)?;
+            if wanted.is_none() {
+                fs::create_dir_all(&target)?;
+            }
             continue;
         }
         if let Some(parent) = target.parent() {
@@ -84,6 +124,7 @@ pub fn extract_all(archive: &Path, dest: &Path, opts: &ExtractOptions) -> Result
         let written = copy_limited(&mut f, &mut out, limit)?;
         report.files += 1;
         report.bytes += written;
+        on_progress(report.files, total);
         if report.bytes > opts.limits.max_total_size {
             return Err(Error::LimitExceeded("total extracted size".into()));
         }
