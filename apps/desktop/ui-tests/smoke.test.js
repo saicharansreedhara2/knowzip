@@ -461,6 +461,7 @@ test('the Finder right-click item is offered only where supported and toggles', 
   await ui.click(ui.$('#finder-toggle')); await tick(50);
   assert.deepEqual(ui.called('finder_action_set')[0][1], { enabled: true });
   assert.match(ui.$('#finder-action').textContent, /Installed/);
+  assert.match(ui.$('#finder-help').textContent, /Relaunch/, 'tells people what to do if the item is not in the menu yet');
   await ui.click(ui.$('#finder-toggle')); await tick(50);
   assert.deepEqual(ui.called('finder_action_set')[1][1], { enabled: false });
   const other = await boot({ finder_action_status: () => ({ supported: false, installed: false, menu_title: 'x' }) });

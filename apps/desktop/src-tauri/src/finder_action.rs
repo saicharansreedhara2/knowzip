@@ -224,6 +224,15 @@ pub fn install(services: &Path) -> io::Result<PathBuf> {
     Ok(dir)
 }
 
+/// Ask macOS to re-read the Services folders. Without this, a newly added (or removed) Quick
+/// Action can stay out of Finder's menu until the next login. Best effort; failure is harmless.
+pub fn refresh_system_services() {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("/System/Library/CoreServices/pbs").arg("-update").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+    }
+}
+
 /// Remove it. Only ever deletes the folder this module created.
 pub fn remove(services: &Path) -> io::Result<()> {
     let dir = workflow_path(services);

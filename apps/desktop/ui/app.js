@@ -757,6 +757,7 @@ async function renderSettings() {
       clear(finderBox).append(h('h2', {}, 'Finder right-click menu'),
         h('p', { class: 'small' }, f.installed ? `Installed. In Finder, right-click files or folders and choose Quick Actions, then "${f.menu_title}".` : `Adds "${f.menu_title}" to Finder's right-click menu (under Quick Actions), so you can start a new KnowZIP from the files you selected. It only opens KnowZIP with those files; nothing runs until you choose it.`),
         h('button', { class: 'btn', id: 'finder-toggle', onclick: async () => { try { await call('finder_action_set', { enabled: !f.installed }); } finally { drawFinder(); } } }, f.installed ? 'Remove from Finder' : 'Add to Finder'),
+        f.installed ? h('p', { class: 'small muted', id: 'finder-help' }, 'Not in the menu yet? Right-click again, or relaunch Finder (hold Option, right-click the Finder icon in the Dock, choose Relaunch). It can also be switched on or off in System Settings, Privacy and Security, Extensions, Finder.') : null,
         h('p', { class: 'small muted' }, 'You can also drag files, folders or a ZIP onto the KnowZIP window or its Dock icon, or use Open With on a ZIP.'));
     } catch { finderBox.hidden = true; }
   };

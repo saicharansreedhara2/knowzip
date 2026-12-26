@@ -205,6 +205,7 @@ async fn finder_action_set(enabled: bool) -> R<FinderActionDto> {
     blocking(move || {
         let services = crate::finder_action::services_dir().filter(|_| cfg!(target_os = "macos")).ok_or("Finder menu items are only available on a Mac")?;
         if enabled { crate::finder_action::install(&services).map(|_| ()) } else { crate::finder_action::remove(&services) }.map_err(|e| e.to_string())?;
+        crate::finder_action::refresh_system_services();
         Ok(finder_state())
     })
     .await
