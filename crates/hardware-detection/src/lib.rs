@@ -88,6 +88,19 @@ fn os_label() -> &'static str {
     }
 }
 
+/// Windows `canonicalize` returns `\\?\C:\...`, which never starts with a drive's mount point
+/// (`C:\`), so drop the `\\?\` prefix. Other systems are unchanged.
+fn plain_path(p: std::path::PathBuf) -> std::path::PathBuf {
+    let text = p.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return std::path::PathBuf::from(format!(r"\\{rest}"));
+    }
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) => std::path::PathBuf::from(rest),
+        None => p,
+    }
+}
+
 /// Free bytes on the disk that contains `path` (nearest existing ancestor).
 pub fn free_disk_for(path: &Path) -> u64 {
     let mut probe = path.to_path_buf();
@@ -96,7 +109,7 @@ pub fn free_disk_for(path: &Path) -> u64 {
             break;
         }
     }
-    let probe = probe.canonicalize().unwrap_or(probe);
+    let probe = plain_path(probe.canonicalize().unwrap_or(probe));
     let Ok(disks) = Disks::new_with_refreshed_list() else { return 0 };
     (&disks)
         .into_iter()
@@ -180,4 +193,17 @@ fn fallback(model_dir: &Path) -> Hardware {
 
 pub fn gib(bytes: u64) -> f64 {
     bytes as f64 / (1024.0 * 1024.0 * 1024.0)
+}
+
+#[cfg(test)]
+mod plain_path_tests {
+    use super::plain_path;
+    use std::path::PathBuf;
+
+    #[test]
+    fn verbatim_prefixes_are_dropped() {
+        assert_eq!(plain_path(PathBuf::from(r"\\?\C:\Users\a")), PathBuf::from(r"C:\Users\a"));
+        assert_eq!(plain_path(PathBuf::from(r"\\?\UNC\srv\share\a")), PathBuf::from(r"\\srv\share\a"));
+        assert_eq!(plain_path(PathBuf::from("/tmp/a")), PathBuf::from("/tmp/a"));
+    }
 }
