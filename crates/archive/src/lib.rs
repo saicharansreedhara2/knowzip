@@ -13,7 +13,7 @@ mod limits;
 mod path;
 mod write;
 
-pub use error::{Error, Result};
+pub use error::{plain_error, Error, Result};
 pub use extract::{entry_digests, extract_all, extract_entry_to, extract_selected, for_each_file, read_entry, read_entry_prefix, ExtractOptions, ExtractReport};
 pub use inplace::{journal_path, recover, InPlaceUpdate, Recovery};
 pub use inspect::{inspect, ArchiveInfo, EntryInfo};

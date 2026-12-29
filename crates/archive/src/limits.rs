@@ -13,6 +13,9 @@ pub struct Limits {
     pub ratio_min_size: u64,
 }
 
+/// Entries above this size (uncompressed) are held to a stricter compression ratio.
+const BIG_ENTRY: u64 = 256 << 20;
+
 impl Default for Limits {
     fn default() -> Self {
         Self {
@@ -37,12 +40,26 @@ impl Limits {
         if size > self.max_entry_size {
             return Err(LimitExceeded(format!("{name:?} is {size} bytes")));
         }
-        if size > self.ratio_min_size && size / compressed.max(1) > self.max_ratio {
-            return Err(LimitExceeded(format!(
-                "{name:?} compression ratio exceeds {}:1",
-                self.max_ratio
-            )));
+        // Real text and data files shrink 3 to 15 times. A big entry that "shrinks" 200 times is
+        // far more likely a bomb, and it is also the one that costs most memory to read.
+        let max_ratio = if size > BIG_ENTRY { self.max_ratio.min(50) } else { self.max_ratio };
+        if size > self.ratio_min_size && size / compressed.max(1) > max_ratio {
+            return Err(LimitExceeded(format!("{name:?} compression ratio exceeds {max_ratio}:1")));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Limits;
+
+    #[test]
+    fn big_entries_are_held_to_a_stricter_ratio() {
+        let l = Limits::default();
+        // 100 MB at 150:1 is allowed, 400 MB at 150:1 is not (real data shrinks 3 to 15 times)
+        assert!(l.check_entry("a.json", 100 << 20, (100 << 20) / 150).is_ok());
+        assert!(l.check_entry("a.json", 400 << 20, (400 << 20) / 150).is_err());
+        assert!(l.check_entry("a.json", 400 << 20, (400 << 20) / 20).is_ok());
     }
 }

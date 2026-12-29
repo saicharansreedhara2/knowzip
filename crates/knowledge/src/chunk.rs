@@ -17,6 +17,7 @@ impl std::fmt::Display for Location {
         match self {
             Location::Document => write!(f, "document"),
             Location::Section { path } => write!(f, "section \"{path}\""),
+            Location::Rows { start, end } if start == end => write!(f, "row {start}"),
             Location::Rows { start, end } => write!(f, "rows {start}-{end}"),
             Location::Page { number } => write!(f, "page {number}"),
             Location::Slide { number } => write!(f, "slide {number}"),

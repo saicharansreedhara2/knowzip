@@ -105,6 +105,14 @@ pub fn free_disk_for(path: &Path) -> u64 {
         .map_or(0, |d| d.available_space())
 }
 
+/// Total and currently available memory in bytes, without the slower GPU
+/// probing `detect` does. `(0, 0)` if it cannot be read.
+pub fn memory() -> (u64, u64) {
+    let Ok(mut sys) = System::new() else { return (0, 0) };
+    sys.refresh_memory();
+    (sys.total_memory(), sys.available_memory())
+}
+
 /// Inspect this machine. `model_dir` is where models will be stored (used
 /// for the free-disk figure).
 pub fn detect(model_dir: &Path) -> Hardware {

@@ -27,7 +27,7 @@ pub struct FileRecord<'a> {
     pub sha256: &'a str,
     pub size: u64,
     pub kind: &'a str,
-    /// "indexed", "unsupported", or "failed"
+    /// "indexed", "empty" (readable but has no text), "unsupported", or "failed"
     pub status: &'a str,
     pub detail: Option<&'a str>,
 }
