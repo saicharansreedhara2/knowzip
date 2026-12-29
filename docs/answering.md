@@ -16,6 +16,13 @@
 - Competing statements anywhere in the archive about the entity and relation asked about downgrade the evidence to Weak and are listed with their files.
 - "Summarize the X report" leads with the stored summary of the file that X names, as a source whose sentences are copied from the document.
 
+## How an answer is presented
+* **Strong / Moderate:** shown as the answer; citations were checked against the files.
+* **Weak:** shown, labelled as only partly checked (the evidence line says which statements were not).
+* **Insufficient:** the model's text is *not* shown as an answer. The command line sends it to the error output ("NOT backed by the files") and the desktop app shows it greyed under "Not verified: none of this is backed by your files". The model's own "no answer" marker is never shown.
+* While the model is writing, the text is a draft: labelled as such on the command line (error output, terminals only) and in the app ("Draft, still being checked against your files").
+* Command line exit status: `0` answered or passages shown, `4` no answer or nothing verifiable, `1` error.
+
 ## Known limits
 - Number words ("twenty-five") are not parsed; only digits are checked.
 - A claim in a different language than its source with no numbers cannot be verified by wording and is marked unsupported.

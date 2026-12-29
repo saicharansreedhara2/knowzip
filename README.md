@@ -139,6 +139,13 @@ knowzip hardware                                   # what this computer and this
 
 `--embed` adds search by meaning. Run `knowzip --help` for everything.
 
+**Good to know**
+- **Quotes mean an exact phrase:** `knowzip search kb.zip '"notice period" contract'` only returns passages that contain *notice period* in that order; the other words only affect ranking.
+- **`ask` prints only what could be checked.** The checked answer goes to the normal output; anything the files do not back goes to the error output, so saving the output never saves an unverified claim. Exit status: `0` answered (or passages shown), `4` no answer or none that could be verified, `1` error.
+- **Big files:** a file bigger than the "largest searchable file" is stored in the ZIP but not made searchable. The default depends on your computer's memory (256 MB on an 8 GB Mac, 2 GB on 64 GB). `knowzip estimate` names such files and the memory they would need; raise the limit with `--max-file-size 1GB` (in the app: Settings, *Largest file to make searchable*). A value your computer cannot safely handle is refused with the numbers, and a file is only read when it is expected to fit in the memory that is free at that moment. A ZIP made by someone else is held to 256 MB unless you choose the limit yourself.
+- **Text encodings:** UTF-8 and UTF-16 are read directly. Other encodings (Shift_JIS, GBK, Windows-1252 and so on) are read as the file declares or as detected, reported in the build output, and refused rather than indexed as gibberish when they do not read as text.
+- **Tables and JSON:** each long row (CSV) or item (a JSON array) is its own passage, so a source says `row 1299`, not `rows 1275-1300`. CSV separators `, ; | tab` are detected.
+
 ---
 
 ## Models

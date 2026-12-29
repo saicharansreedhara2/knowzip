@@ -14,9 +14,9 @@ plain ZIP      per format    ~200 tok     files, chunks, summaries,     rules   
 | Crate | Job |
 |---|---|
 | `archive` | Standard ZIP create / inspect / safe extract / stream; limits and name validation |
-| `extractor` | Text out of txt, code, Markdown, CSV, JSON, XML, HTML, RTF, DOCX, PPTX, XLSX/XLS/ODS, PDF, with locations (page, slide, sheet range, section, rows) |
+| `extractor` | Text out of txt, code, Markdown, CSV, JSON, XML, HTML, RTF, DOCX, PPTX, XLSX/XLS/ODS, PDF, with locations (page, slide, sheet range, section, rows). Decodes UTF-8, UTF-16 and, with declared or detected charsets, other encodings; refuses what does not read as text |
 | `knowledge` | Manifest, chunk and location types, SQLite catalog (schema, hardening), vector store format, `Embedder` and `Generator` traits |
-| `indexer` | Chunker, entity/relation/summary extraction, the build pipeline (progress, cancel, verify-after-write) |
+| `indexer` | Chunker, entity/relation/summary extraction, the build pipeline (progress, cancel, verify-after-write, a self-check that opens the result with the reader's caps), and the file-size limit policy (`limits.rs`: default from memory, safe maximum, derived caps) |
 | `verifier` | Manifest and integrity checks, quick and full |
 | `retrieval` | FTS5 keyword search, vector search, entity/relation search, conflict detection, rank fusion, query router |
 | `answer` | Context assembly, grounded prompts, citation verification, evidence rating, `ask()` |

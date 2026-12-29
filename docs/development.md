@@ -1,11 +1,11 @@
 # Development
 
 ## Setup
-Rust stable (rustup). `cmake` and a C++ toolchain are only needed for the in-process llama.cpp backend. Node 22 is only needed for the UI tests. On Linux the desktop crate needs the Tauri 2 libraries (`libwebkit2gtk-4.1-dev` and friends, see `.github/workflows/ci.yml`).
+Rust 1.89 or newer (stable, via rustup; file locking needs 1.89). `cmake` and a C++ toolchain are only needed for the in-process llama.cpp backend. Node 22 is only needed for the UI tests. On Linux the desktop crate needs the Tauri 2 libraries (`libwebkit2gtk-4.1-dev` and friends, see `.github/workflows/ci.yml`).
 
 ## Everyday commands
 ```
-cargo test --workspace --exclude knowzip-security-tests   # about 140 tests
+cargo test --workspace --exclude knowzip-security-tests   # about 210 tests
 cargo clippy --workspace --all-targets                    # must be warning-free
 cargo test --release -p knowzip-security-tests            # fuzzers, bombs, hostile catalogs, scaling, large archives
 (cd apps/desktop/ui-tests && npm install && npm test)     # UI smoke tests (jsdom, fake backend)
