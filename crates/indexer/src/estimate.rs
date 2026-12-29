@@ -35,11 +35,15 @@ pub struct EstimateInputs {
     pub embed_per_sec: f64,
     /// The source ZIP's entries can be copied without recompression.
     pub raw_copy: bool,
+    /// The largest file that will be made searchable (see `BuildOptions::max_index_file_size`).
+    pub max_file_bytes: u64,
+    /// This computer's memory, to warn about files that could not be read safely. 0: unknown, no warning.
+    pub total_ram: u64,
 }
 
 impl Default for EstimateInputs {
     fn default() -> Self {
-        Self { mode: WriteMode::NewFile, embeddings: true, dims: 384, embed_per_sec: DEFAULT_EMBED_PER_SEC, raw_copy: false }
+        Self { mode: WriteMode::NewFile, embeddings: true, dims: 384, embed_per_sec: DEFAULT_EMBED_PER_SEC, raw_copy: false, max_file_bytes: crate::BuildOptions::default().max_index_file_size, total_ram: 0 }
     }
 }
 
@@ -70,11 +74,27 @@ pub struct Range {
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
+pub struct TooLargeFile {
+    pub name: String,
+    pub size: u64,
+    /// Memory that making it searchable would need.
+    pub memory_needed: u64,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct Estimate {
     pub files: usize,
     pub source_bytes: u64,
     /// Files whose text can be searched (by type), and an estimate of their text.
     pub searchable_files: usize,
+    /// Files of a searchable type over the size limit: stored in the ZIP but not made searchable.
+    pub too_large: Vec<TooLargeFile>,
+    /// The limit these figures assume.
+    pub limit_bytes: u64,
+    /// Memory the biggest searchable file is expected to need.
+    pub peak_memory_bytes: u64,
+    /// Things that will cut the result short or that the person should know before starting.
+    pub warnings: Vec<String>,
     pub passages: Range,
     /// Size of the index layer that is added (catalog plus vectors).
     pub index_bytes: Range,
@@ -95,7 +115,8 @@ fn text_yield(name: &str) -> f64 {
         "txt" | "md" | "markdown" | "csv" | "tsv" | "log" | "rst" | "tex" | "ini" | "toml" | "yaml" | "yml" => 1.0,
         "rs" | "py" | "js" | "ts" | "tsx" | "jsx" | "java" | "kt" | "c" | "h" | "cc" | "cpp" | "hpp" | "cs" | "go" | "rb"
         | "php" | "swift" | "sh" | "sql" | "css" | "scala" | "lua" | "r" => 1.0,
-        "json" | "xml" => 0.6,
+        "json" => 0.9,
+        "xml" => 0.6,
         "html" | "htm" | "xhtml" => 0.35,
         "rtf" => 0.3,
         "docx" | "pptx" | "xlsx" | "odt" | "odp" | "ods" => 0.3,
@@ -124,10 +145,22 @@ pub fn estimate(files: &[SourceFile], inputs: &EstimateInputs) -> Estimate {
     let source_bytes: u64 = files.iter().map(|f| f.size).sum();
     let mut text = 0.0f64;
     let mut searchable = 0usize;
+    let mut too_large: Vec<TooLargeFile> = Vec::new();
+    let mut peak_memory = 0u64;
+    let mut memory_warnings: Vec<String> = Vec::new();
     let mut stored = 0.0f64;
     for f in files {
         let y = text_yield(&f.name);
-        if y > 0.0 {
+        if y > 0.0 && f.size > inputs.max_file_bytes {
+            too_large.push(TooLargeFile { name: f.name.clone(), size: f.size, memory_needed: crate::memory_needed(&f.name, f.size) });
+        } else if y > 0.0 {
+            let need = crate::memory_needed(&f.name, f.size);
+            peak_memory = peak_memory.max(need);
+            // Under the size limit, but still too much to read safely (Office and PDF files need about
+            // 10 times their size). It would be skipped at build time with the same explanation.
+            if inputs.total_ram > 0 && need as f64 > inputs.total_ram as f64 * 0.75 {
+                memory_warnings.push(format!("{} ({}) would need about {} of memory and this computer has {}, so it will be stored but not searchable. Split it into smaller files.", f.name, human_bytes(f.size), human_bytes(need), human_bytes(inputs.total_ram)));
+            }
             searchable += 1;
             text += f.size as f64 * y;
         }
@@ -137,8 +170,20 @@ pub fn estimate(files: &[SourceFile], inputs: &EstimateInputs) -> Estimate {
         };
     }
     // Small files cost whole passages; big ones are capped by the index limits.
-    let passages = (text / BYTES_PER_CHUNK).min(500_000.0).max(searchable as f64);
+    let passages = (text / BYTES_PER_CHUNK).min(crate::derived_caps(inputs.max_file_bytes).1 as f64).max(searchable as f64);
     let passages_r = span(passages, 0.4, 1.3);
+    let mut warnings: Vec<String> = memory_warnings.into_iter().take(5).collect();
+    if inputs.embeddings {
+        let most = crate::max_vectors(inputs.dims) as u64;
+        if passages_r.high > most {
+            warnings.push(format!("Search by meaning can cover at most about {most} passages in one ZIP; passages beyond that stay searchable by keyword only."));
+        }
+    }
+    // The catalog is about 2.6 times the text plus a little per passage; the reader accepts 2 GiB.
+    let catalog_high = passages_r.high as f64 * (BYTES_PER_CHUNK * 2.6 + 500.0);
+    if catalog_high > knowzip_knowledge::Catalog::MAX_CATALOG_BYTES as f64 * 0.8 {
+        warnings.push("The search index for this much text would be larger than KnowZIP can open, so the end of the largest files will not be searchable. Splitting them avoids this.".to_string());
+    }
     let vec_bytes = if inputs.embeddings { passages * (inputs.dims as f64 * 4.0 + 16.0) } else { 0.0 };
     let index = passages * CATALOG_BYTES_PER_CHUNK * CATALOG_DEFLATE + vec_bytes * 0.9 + 64.0 * 1024.0;
     let index_r = span(index, 0.5, 1.4);
@@ -163,6 +208,10 @@ pub fn estimate(files: &[SourceFile], inputs: &EstimateInputs) -> Estimate {
         files: files.len(),
         source_bytes,
         searchable_files: searchable,
+        too_large,
+        limit_bytes: inputs.max_file_bytes,
+        peak_memory_bytes: peak_memory,
+        warnings,
         passages: passages_r,
         index_bytes: index_r,
         output_bytes: output_r,
@@ -209,13 +258,7 @@ pub fn check_space(est: &Estimate, out: &Path) -> Result<(), (u64, u64)> {
 
 /// "1.4 GB", "820 MB", "3 KB".
 pub fn human_bytes(n: u64) -> String {
-    const U: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
-    let (mut v, mut i) = (n as f64, 0);
-    while v >= 1000.0 && i < U.len() - 1 {
-        v /= 1000.0;
-        i += 1;
-    }
-    if i == 0 { format!("{n} B") } else if v >= 100.0 { format!("{v:.0} {}", U[i]) } else { format!("{v:.1} {}", U[i]) }
+    knowzip_extractor::human_size(n)
 }
 
 /// "about 2 to 5 minutes", "under a minute".

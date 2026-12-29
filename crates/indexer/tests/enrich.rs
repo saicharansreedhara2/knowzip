@@ -132,3 +132,50 @@ Visitors may not feed them. The ferry runs daily. Researchers count the populati
     assert_eq!(short.summary, "just a few words");
     assert_eq!(short.title.as_deref(), Some("just a few words"));
 }
+
+#[test]
+fn script_dialogue_words_are_not_names() {
+    let text = "JERRY: Well, I'm not sure. It's Kramer who knows Bob Sacamano.\nGEORGE: Yeah, don't ask. Hey, Elaine! Okay, let's go to Monk's.";
+    let names: Vec<String> = extract_mentions(text).into_iter().filter(|m| m.kind == "name").map(|m| m.value).collect();
+    for noise in ["Well", "I'm", "It's", "Yeah", "Hey", "Okay"] {
+        assert!(!names.iter().any(|n| n == noise), "{noise} must not be a name: {names:?}");
+    }
+    for real in ["Kramer", "Bob Sacamano", "Elaine", "Monk"] {
+        assert!(names.iter().any(|n| n == real), "{real} should be a name: {names:?}");
+    }
+}
+
+#[test]
+fn real_names_that_are_also_filler_words_survive_away_from_the_start_of_a_line() {
+    let names = |t: &str| -> Vec<String> { extract_mentions(t).into_iter().filter(|m| m.kind == "name").map(|m| m.value).collect() };
+    let n = names("We must pray to God every day, Gandhi said.");
+    assert!(n.contains(&"God".to_string()) && n.contains(&"Gandhi".to_string()), "{n:?}");
+    let n = names("He travelled from Paris to Nice and then Lyon. Later, Paris, Nice, Lyon were visited.");
+    assert!(n.contains(&"Nice".to_string()), "{n:?}");
+    // ...but they are still dropped when they open a spoken line or a sentence
+    let n = names("GEORGE: Nice. Kramer smiled.\nJERRY: God, what a day, said Elaine.");
+    assert!(!n.contains(&"Nice".to_string()) && !n.contains(&"God".to_string()), "{n:?}");
+    // a day's possessive is not a name
+    let n = names("On Monday's call we met Priya Raman.");
+    assert!(!n.iter().any(|x| x.starts_with("Monday")) && n.contains(&"Priya Raman".to_string()), "{n:?}");
+    // interjections are dropped anywhere
+    assert!(!names("She said Yeah and Hmm to Kramer.").iter().any(|x| x == "Yeah" || x == "Hmm"));
+}
+
+#[test]
+fn titles_stay_with_the_name_they_belong_to() {
+    let n: Vec<String> = extract_mentions("Mr Hope arrived. Then Mrs spoke. Dr Patel left.").into_iter().filter(|m| m.kind == "name").map(|m| m.value).collect();
+    assert!(n.contains(&"Mr Hope".to_string()) && n.contains(&"Dr Patel".to_string()), "{n:?}");
+    assert!(!n.contains(&"Mrs".to_string()), "{n:?}");
+}
+
+#[test]
+fn a_summary_does_not_pick_a_line_that_just_repeats_a_frequent_name() {
+    let text = "JERRY: Oh, Jerry Jerry Jerry Jerry, listen, if, if you are feeling uncomfortable about this at all, at all. \
+        The committee approved the new zoning plan for the harbour district after a long debate about parking and noise. \
+        Residents will be able to comment on the final proposal until the end of March. \
+        NEWMAN: Jerry, Jerry, Jerry, Jerry, Jerry, Jerry, Jerry, Jerry, Jerry, Jerry.";
+    let s = summarize("a.txt", "text", &[(None, text.to_string())]);
+    assert!(!s.summary.contains("Jerry, Jerry, Jerry"), "{}", s.summary);
+    assert!(s.summary.contains("zoning plan") || s.summary.contains("Residents"), "{}", s.summary);
+}

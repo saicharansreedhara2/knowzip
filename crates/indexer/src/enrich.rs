@@ -165,6 +165,38 @@ const SENTENCE_STARTERS: &[&str] = &[
     "le", "les", "des", "du", "et", "ou", "dans", "pour", "sur",
 ];
 
+/// Titles. Alone they are noise ("Mrs"), but "Mr Hope" keeps its title, so this only applies to single words.
+const HONORIFICS: &[&str] = &["mr", "mrs", "ms", "dr", "miss", "sir", "madam"];
+
+/// Interjections and replies that are never a name, wherever they appear ("Yeah", "Hmm").
+const INTERJECTIONS: &[&str] = &[
+    "well", "yeah", "yes", "yep", "nope", "hey", "hi", "hello", "okay", "ok", "alright", "oh", "ah", "uh", "um", "hmm", "huh", "wow", "nah", "ohh", "ahh", "ooh",
+    "mmm", "c'mon", "gee", "please", "sorry", "thanks", "thank", "excuse", 
+];
+
+/// Words that open a spoken line ("JERRY: Look, ...") and are grammar there, but are real words,
+/// places or names elsewhere ("pray to God", "from Paris to Nice"). Dropped only at the start of
+/// a sentence or spoken line. Words that are also common given names (Will, May, Grace) are left out.
+const LINE_OPENERS: &[&str] = &[
+    "look", "really", "come", "now", "just", "right", "wait", "maybe", "let", "did", "are", "is", "was", "were", "do", "does", "have", "has", "had", "can", "could",
+    "would", "should", "shall", "might", "must", "listen", "sure", "so", "why", "no", "not", "never", "ever", "stop", "go", "get", "take", "give", "tell", "see", "say",
+    "make", "know", "think", "want", "good", "great", "fine", "nice", "setting", "scene", "god", "hold", "hang", "easy", "nothing", "everything", "something", "anything",
+    "everybody", "somebody", "nobody", "anybody", "all", "cut", "fade", "boy", "back", "like", "one", "two", "three", "here", "there", "then", "too", "very", "still",
+    "again", "once", "actually", "anyway", "besides", "because", "although",
+];
+
+/// Contractions ("I'm", "It's", "Don't") are grammar, not names. A possessive
+/// of an actual noun ("Monk's") is kept.
+fn is_contraction(w: &str) -> bool {
+    let l = w.to_lowercase().replace('\u{2019}', "'");
+    let Some((stem, suffix)) = l.split_once('\'') else { return false };
+    match suffix {
+        "m" | "ll" | "ve" | "re" | "d" | "t" => true,
+        "s" => matches!(stem, "it" | "that" | "he" | "she" | "what" | "there" | "here" | "let" | "who" | "where" | "how" | "when" | "why" | "everybody" | "somebody" | "nobody" | "everyone" | "someone" | "one"),
+        _ => false,
+    }
+}
+
 fn is_stopword_cap(w: &str) -> bool {
     SENTENCE_STARTERS.contains(&w.to_lowercase().as_str()) || is_month_or_day(w)
 }
@@ -176,6 +208,12 @@ fn at_sentence_start(text: &str, i: usize) -> bool {
         None => true,
         Some(c) => matches!(c, '.' | '!' | '?' | '\n' | '•' | '-' | '*' | '|') || before.ends_with(':') && false,
     }
+}
+
+/// True when `i` begins a sentence or a spoken line (after a speaker label,
+/// opening bracket or quote). A comma does not count: "Paris, Nice" is a list.
+fn starts_utterance(text: &str, i: usize) -> bool {
+    at_sentence_start(text, i) || text[..i].trim_end_matches([' ', '\t']).ends_with([':', '(', '[', '"', '“'])
 }
 
 fn classify_proper(phrase: &str) -> &'static str {
@@ -247,9 +285,23 @@ pub fn extract_mentions(text: &str) -> Vec<Mention> {
         while toks.first().is_some_and(|(_, t)| is_stopword_cap(t)) && toks.len() > 1 {
             toks.remove(0);
         }
+        // Contractions ("It's Kramer") and, where a spoken line begins ("JERRY: Well Kramer"),
+        // interjections are grammar too.
+        while toks.len() > 1 && toks.first().is_some_and(|(pos, t)| is_contraction(t) || (INTERJECTIONS.contains(&t.to_lowercase().as_str()) || (LINE_OPENERS.contains(&t.to_lowercase().as_str()) && starts_utterance(text, *pos)))) {
+            toks.remove(0);
+        }
         // Drop trailing month/day names and function words.
         while toks.len() > 1 && toks.last().is_some_and(|(_, t)| is_stopword_cap(t)) {
             toks.pop();
+        }
+        // "Puddy's" and "Puddy" are the same person: drop a trailing possessive.
+        let mut stopword_possessive = false;
+        if let Some((pos, t)) = toks.last_mut() {
+            let stem = t.strip_suffix("'s").or_else(|| t.strip_suffix("\u{2019}s"));
+            stopword_possessive = stem.is_some_and(is_stopword_cap);
+            if let Some(stem) = stem.filter(|s| !s.is_empty() && !is_stopword_cap(s)) {
+                *t = &text[*pos..*pos + stem.len()];
+            }
         }
         let (start, end) = (toks[0].0, toks.last().map(|(p, t)| p + t.len()).unwrap());
         let phrase = &text[start..end];
@@ -257,6 +309,11 @@ pub fn extract_mentions(text: &str) -> Vec<Mention> {
         let t0 = toks[0].1;
         if single {
             if is_stopword_cap(t0) || t0.chars().count() < 3 && !t0.chars().any(|c| c.is_ascii_digit()) {
+                continue;
+            }
+            let lower = t0.to_lowercase();
+            // "Monday's" is a day, not a name; "God" is only grammar when it opens a line.
+            if stopword_possessive || HONORIFICS.contains(&lower.as_str()) || is_contraction(t0) || INTERJECTIONS.contains(&lower.as_str()) || (LINE_OPENERS.contains(&lower.as_str()) && starts_utterance(text, start)) {
                 continue;
             }
             // A lone capitalized word at the start of a sentence is usually just grammar.
@@ -487,7 +544,11 @@ pub fn summarize(path: &str, kind: &str, segments: &[(Option<String>, String)]) 
         .enumerate()
         .map(|(i, s)| {
             let ws: Vec<String> = s.split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() > 2).map(str::to_lowercase).filter(|w| !STOP.contains(&w.as_str())).collect();
-            let score = ws.iter().map(|w| tf.get(w).copied().unwrap_or(0.0) / maxf).sum::<f64>() / (ws.len().max(1) as f64).sqrt();
+            // Count each distinct word once, and penalize repetition, so a line like
+            // "Jerry, Jerry, Jerry, Jerry" cannot win just by repeating a frequent name.
+            let distinct: std::collections::HashSet<&String> = ws.iter().collect();
+            let variety = distinct.len() as f64 / ws.len().max(1) as f64;
+            let score = distinct.iter().map(|w| tf.get(*w).copied().unwrap_or(0.0) / maxf).sum::<f64>() / (distinct.len().max(1) as f64).sqrt() * variety;
             let position = 1.0 / (1.0 + i as f64 * 0.35);
             let has_fact = if s.chars().any(|c| c.is_ascii_digit()) { 0.15 } else { 0.0 };
             let too_long = if s.len() > 300 { 0.5 } else { 1.0 };

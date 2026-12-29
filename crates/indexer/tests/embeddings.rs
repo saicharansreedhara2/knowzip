@@ -221,3 +221,50 @@ fn real_model_finds_answers_with_zero_keyword_overlap() {
     // Wrong model against this archive is refused even though dims match
     assert!(matches!(VectorSearcher::open(&out, &l, &Mock("other")), Err(VectorSearchError::ModelMismatch { .. })));
 }
+
+#[test]
+fn quoted_phrases_and_repeated_rows_are_handled_the_same_in_every_search_mode() {
+    use knowzip_retrieval::{hybrid_search, VectorSearcher};
+    let d = tempdir().unwrap();
+    let src = d.path().join("src");
+    fs::create_dir_all(&src).unwrap();
+    // Same words, so the stand-in embedder ranks them equally; only a.txt has the phrase in order.
+    fs::write(src.join("a.txt"), "The cook shouted: no soup for you!").unwrap();
+    fs::write(src.join("b.txt"), "You get soup, no bread for you or him.").unwrap();
+    // The same long article twice, then several different ones (long rows are one passage each).
+    let filler = |i: usize| (0..70).map(|k| format!("detail{i}x{k}")).collect::<Vec<_>>().join(" ");
+    let mut csv = String::from("text,label\n");
+    csv.push_str(&format!("Bank holds rates steady at 4.75 percent for a sixth month in a row today {},sport\n", filler(99)).repeat(2));
+    for i in 0..8 {
+        csv.push_str(&format!("Bank rates story number {i} about the interest rate decision {},business\n", filler(i)));
+    }
+    fs::write(src.join("news.csv"), csv).unwrap();
+    let out = d.path().join("k.zip");
+    let e = Mock("mock-a");
+    build_knowzip(&src, &out, &BuildOptions::default(), &Registry::default(), Some(&e), &AtomicBool::new(false), &mut |_| {}).unwrap();
+    let limits = Limits::default();
+    let cat = Catalog::open_from_archive(&out, &limits).unwrap();
+    let searcher = VectorSearcher::open(&out, &limits, &e).unwrap();
+
+    let q = "\"no soup for you\"";
+    for (mode, hits) in [
+        ("hybrid", hybrid_search(&cat, Some(&searcher), q, 5).unwrap()),
+        ("meaning", searcher.search(&cat, q, 5).unwrap()),
+        ("keyword", fts_search(&cat, q, 5).unwrap()),
+    ] {
+        let paths: Vec<&str> = hits.iter().map(|h| h.chunk.path.as_str()).collect();
+        assert_eq!(paths, ["a.txt"], "{mode}: only the passage with the phrase, in every mode");
+    }
+
+    let q = "bank rates interest";
+    for (mode, hits) in [
+        ("hybrid", hybrid_search(&cat, Some(&searcher), q, 5).unwrap()),
+        ("meaning", searcher.search(&cat, q, 5).unwrap()),
+        ("keyword", fts_search(&cat, q, 5).unwrap()),
+    ] {
+        let texts: Vec<&str> = hits.iter().filter(|h| h.chunk.path == "news.csv").map(|h| h.chunk.text.as_str()).collect();
+        let repeats = texts.iter().filter(|t| t.contains("steady at 4.75")).count();
+        assert!(repeats <= 1, "{mode}: the repeated row is listed once, got {repeats}");
+        assert!(hits.len() >= 5, "{mode}: removing repeats still leaves the five asked for, got {}", hits.len());
+    }
+}

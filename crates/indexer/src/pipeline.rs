@@ -7,6 +7,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use crate::human_bytes;
 use knowzip_archive::{is_knowzip_path, ArchiveBuilder, Compression, Limits};
 use knowzip_extractor::{Outcome, Registry};
 use knowzip_knowledge::{
@@ -46,12 +47,89 @@ pub enum Error {
     SelfCheck(String),
 }
 
+/// Stay well under the catalog size the reader accepts (`Catalog::MAX_CATALOG_BYTES`, 2 GiB).
+const CATALOG_BUDGET: u64 = Catalog::MAX_CATALOG_BYTES / 10 * 8;
+
+/// `BuildOptions::memory_budget` value meaning "ask the system how much memory is free at the
+/// moment each big file is about to be read".
+pub const LIVE_MEMORY: u64 = u64::MAX;
+
+impl BuildOptions {
+    /// Options for this computer: the largest file to make searchable is `requested`
+    /// (or a share of its memory when `None`), with the text and passage caps that
+    /// go with it. Fails, with an explanation, when the request cannot fit in memory.
+    pub fn for_machine(requested: Option<u64>) -> Result<Self, String> {
+        let (total, available) = knowzip_hardware_detection::memory();
+        let limit = match requested {
+            Some(r) => {
+                crate::limits::check_requested_limit(r, total)?;
+                r
+            }
+            None => crate::limits::default_file_limit(total),
+        };
+        let mut o = Self::with_file_limit(limit, (available > 0).then_some(LIVE_MEMORY));
+        o.limit_explicit = requested.is_some();
+        Ok(o)
+    }
+
+    /// `limit` as the largest file, and the caps derived from it.
+    pub fn with_file_limit(limit: u64, memory_budget: Option<u64>) -> Self {
+        let (text, chunks) = crate::limits::derived_caps(limit);
+        Self {
+            compression: Compression::Deflate,
+            chunking: ChunkConfig::default(),
+            max_index_file_size: limit,
+            max_extracted_text: text,
+            memory_budget,
+            memory_check_over: 64 << 20,
+            limit_explicit: false,
+            paragraph_vectors: false,
+            max_chunks_per_file: chunks,
+            max_chunks_total: chunks,
+            check_free_space: true,
+            preserve_entries: true,
+            embed_per_sec: crate::DEFAULT_EMBED_PER_SEC,
+        }
+    }
+
+    /// Options for reading the entries of a ZIP that someone else made. Its declared sizes
+    /// are only as trustworthy as its author, so a limit that grew with this computer's
+    /// memory is held to 256 MB unless the person set the limit themselves.
+    pub fn for_foreign_zip(&self) -> Self {
+        const CAP: u64 = 256_000_000;
+        if self.limit_explicit || self.max_index_file_size <= CAP {
+            return self.clone();
+        }
+        let (text, chunks) = crate::limits::derived_caps(CAP);
+        Self { max_index_file_size: CAP, max_extracted_text: text, max_chunks_per_file: chunks.min(self.max_chunks_per_file), max_chunks_total: chunks.min(self.max_chunks_total), ..self.clone() }
+    }
+
+    /// Passages the archive may hold. With embeddings it is also bounded by how many vectors the
+    /// reader accepts (`MAX_VECTOR_BYTES`), so a build can never write a file KnowZIP then refuses to open.
+    pub fn chunk_cap(&self, vector_dims: Option<usize>) -> usize {
+        match vector_dims {
+            Some(d) => self.max_chunks_total.min(crate::limits::max_vectors(d) / if self.paragraph_vectors { 4 } else { 1 }),
+            None => self.max_chunks_total,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct BuildOptions {
     pub compression: Compression,
     pub chunking: ChunkConfig,
     /// Files above this size are archived (streamed) but not text-extracted.
     pub max_index_file_size: u64,
+    /// Text one file may produce before it is refused (see `derived_caps`).
+    pub max_extracted_text: usize,
+    /// Memory (bytes) a big file may use. A file over `memory_check_over` whose expected
+    /// need is above this is skipped with an explanation instead of risking the machine.
+    /// `LIVE_MEMORY` checks the free memory at that moment; `None` turns the check off.
+    pub memory_budget: Option<u64>,
+    /// Files at or below this size are never memory-checked.
+    pub memory_check_over: u64,
+    /// The person chose `max_index_file_size` themselves (as opposed to the computer's default).
+    pub limit_explicit: bool,
     /// Also embed each paragraph of multi-paragraph chunks (about 3x the
     /// build time and archive size). Helps vector-only search find one fact
     /// buried among several, but hurt hybrid ranking in evaluation, so off
@@ -73,7 +151,7 @@ pub struct BuildOptions {
 
 impl Default for BuildOptions {
     fn default() -> Self {
-        Self { compression: Compression::Deflate, chunking: ChunkConfig::default(), max_index_file_size: 64 << 20, paragraph_vectors: false, max_chunks_per_file: 20_000, max_chunks_total: 500_000, check_free_space: true, preserve_entries: true, embed_per_sec: crate::DEFAULT_EMBED_PER_SEC }
+        Self::with_file_limit(256_000_000, None)
     }
 }
 
@@ -111,6 +189,10 @@ pub struct BuildStats {
     /// Names changed to avoid overwriting another file: `(wanted, used)`.
     pub renamed: Vec<(String, String)>,
     pub archive_bytes: u64,
+    /// Things worth a second look that did not stop anything (for example text read in a guessed encoding).
+    pub notes: Vec<String>,
+    /// Files skipped only because of the size limit: `(path, size)`. Lets a caller suggest a limit that would work.
+    pub size_limited: Vec<(String, u64)>,
 }
 
 /// Hashes bytes as they stream past.
@@ -163,6 +245,10 @@ struct Writer<'a> {
     seen: HashSet<String>,
     stats: BuildStats,
     total_size: u64,
+    /// Passages allowed in this archive (see `BuildOptions::chunk_cap`).
+    chunk_cap: usize,
+    /// Running estimate of the catalog's size, to stay under what the reader accepts.
+    catalog_bytes: u64,
 }
 
 impl<'a> Writer<'a> {
@@ -189,6 +275,8 @@ impl<'a> Writer<'a> {
             seen: HashSet::new(),
             stats: BuildStats::default(),
             total_size: 0,
+            chunk_cap: opts.chunk_cap(embedder.map(|e| e.info().dimensions as usize)),
+            catalog_bytes: 0,
         })
     }
 
@@ -197,17 +285,37 @@ impl<'a> Writer<'a> {
     fn add(&mut self, rel: &str, size: u64, reader: &mut dyn Read, store: bool) -> Result<(), Error> {
         self.stats.files += 1;
         self.total_size += size;
-        let (sha, outcome) = if size <= self.opts.max_index_file_size {
-            let mut bytes = Vec::with_capacity(size as usize);
+        // A big file is only read into memory when it is expected to fit right now.
+        let too_big_for_memory = match self.opts.memory_budget {
+            Some(budget) if size > self.opts.memory_check_over => {
+                // The free memory changes during a long build, so look at it again for each big file.
+                let budget = if budget == LIVE_MEMORY {
+                    match knowzip_hardware_detection::memory().1 {
+                        0 => u64::MAX,
+                        free => free,
+                    }
+                } else {
+                    budget
+                };
+                let need = crate::limits::memory_needed(rel, size);
+                (need > budget).then_some((need, budget))
+            }
+            _ => None,
+        };
+        let (sha, outcome, enc_note) = if size <= self.opts.max_index_file_size && too_big_for_memory.is_none() {
+            // `size` comes from the ZIP's header, which can lie: let the buffer grow instead of trusting it.
+            let mut bytes = Vec::with_capacity(size.min(64 << 20) as usize);
             let mut limited: Take<&mut dyn Read> = reader.take(size + 1);
             limited.read_to_end(&mut bytes)?;
             if bytes.len() as u64 > size {
-                return Err(std::io::Error::other(format!("{rel} is larger than its declared size")).into());
+                return Err(std::io::Error::other(format!("{rel} changed while it was being added")).into());
             }
             if let (true, Some(b)) = (store, self.builder.as_mut()) {
                 b.add_bytes(rel, &bytes)?;
             }
-            (sha256_hex(&bytes), self.registry.extract(rel, &bytes))
+            let outcome = self.registry.extract_limited(rel, &bytes, self.opts.max_extracted_text);
+            let note = if matches!(outcome, Outcome::Extracted { .. }) { self.registry.encoding_note(rel, &bytes) } else { None };
+            (sha256_hex(&bytes), outcome, note)
         } else {
             let mut h = HashingReader { inner: reader, hasher: Sha256::new() };
             if let (true, Some(b)) = (store, self.builder.as_mut()) {
@@ -215,17 +323,34 @@ impl<'a> Writer<'a> {
             } else {
                 std::io::copy(&mut h, &mut std::io::sink())?;
             }
-            let reason = format!("larger than index limit of {} bytes", self.opts.max_index_file_size);
-            (hex::encode(h.hasher.finalize()), Outcome::Unsupported(reason))
+            let reason = match too_big_for_memory {
+                Some((need, budget)) => format!(
+                    "making a {} file searchable needs about {} of memory and only {} is free right now; close other programs or split the file",
+                    human_bytes(size), human_bytes(need), human_bytes(budget)
+                ),
+                None => {
+                    self.stats.size_limited.push((rel.to_string(), size));
+                    format!("it is {}, over the {} limit for making a file searchable (it is still stored in the ZIP)", human_bytes(size), human_bytes(self.opts.max_index_file_size))
+                }
+            };
+            (hex::encode(h.hasher.finalize()), Outcome::Unsupported(reason), None)
         };
 
         let (kind, status, detail, segments) = match outcome {
+            // A readable file with nothing in it (blank, or a table with only a header) is
+            // reported, not silently counted as "0 indexed".
+            Outcome::Extracted { kind, segments } if segments.iter().all(|s| s.text.trim().is_empty()) => (kind, "empty", Some("it has no text in it".to_string()), segments),
             Outcome::Extracted { kind, segments } => (kind, "indexed", None, segments),
             Outcome::Unsupported(r) => ("unknown", "unsupported", Some(r), vec![]),
             Outcome::Failed { kind, reason } => (kind, "failed", Some(reason), vec![]),
         };
         if let Some(reason) = &detail {
             self.stats.unsupported.push(UnsupportedFile { path: rel.to_string(), reason: reason.clone() });
+        }
+        // Text that was not UTF-8 is searchable, but say how it was read.
+        let detail = detail.or_else(|| enc_note.as_ref().map(|n| format!("read as {n}")));
+        if let Some(n) = &enc_note {
+            self.stats.notes.push(format!("{rel}: read as {n}; check that the text looks right"));
         }
         let file_id = self.catalog.insert_file(&FileRecord {
             path: rel,
@@ -241,7 +366,7 @@ impl<'a> Writer<'a> {
         let mut truncated = false;
         'segments: for seg in &segments {
             for c in chunk_text(&seg.text, &self.opts.chunking) {
-                if ordinal as usize >= self.opts.max_chunks_per_file || self.stats.chunks >= self.opts.max_chunks_total {
+                if ordinal as usize >= self.opts.max_chunks_per_file || self.stats.chunks >= self.chunk_cap || self.catalog_bytes > CATALOG_BUDGET {
                     truncated = true;
                     break 'segments;
                 }
@@ -262,6 +387,8 @@ impl<'a> Writer<'a> {
                     c.byte_end as u64,
                 )?;
                 self.enrich_chunk(chunk_id, &c.text, seg.heading.as_deref())?;
+                // Measured: the catalog (text, index, entities) comes to about 2.6x the text plus a little per passage.
+                self.catalog_bytes += (c.text.len() as f64 * 2.6) as u64 + 500;
                 ordinal += 1;
                 self.stats.chunks += 1;
                 any = true;
@@ -434,6 +561,21 @@ fn self_check(out: &Path, stats: &mut BuildStats) -> Result<(), Error> {
         }
     }
     stats.archive_bytes = fs::metadata(out)?.len();
+    readable_by_the_app(out)?;
+    Ok(())
+}
+
+/// Open the result the way the app will, with the same size caps, so a build never reports
+/// success for an archive that cannot be searched.
+fn readable_by_the_app(out: &Path) -> Result<(), Error> {
+    let limits = Limits::default();
+    Catalog::open_from_archive(out, &limits).map_err(|e| Error::SelfCheck(format!("the search index cannot be opened: {e}")))?;
+    let has_vectors = knowzip_archive::inspect(out, &limits)?.entries.iter().any(|e| e.name == knowzip_knowledge::VECTORS_PATH);
+    if has_vectors {
+        let bytes = knowzip_archive::read_entry(out, knowzip_knowledge::VECTORS_PATH, &limits.with_max_entry_size(knowzip_knowledge::MAX_VECTOR_BYTES))
+            .map_err(|e| Error::SelfCheck(format!("the vectors cannot be read back: {e}")))?;
+        knowzip_knowledge::VectorStore::from_bytes(&bytes).map_err(|e| Error::SelfCheck(format!("the vectors are not valid: {e}")))?;
+    }
     Ok(())
 }
 
@@ -448,7 +590,7 @@ fn preflight(
     if !opts.check_free_space {
         return Ok(());
     }
-    let inputs = crate::EstimateInputs { embeddings: embedding, embed_per_sec: opts.embed_per_sec, raw_copy, ..Default::default() };
+    let inputs = crate::EstimateInputs { embeddings: embedding, embed_per_sec: opts.embed_per_sec, raw_copy, max_file_bytes: opts.max_index_file_size, ..Default::default() };
     let est = crate::estimate(files, &inputs);
     crate::check_space(&est, out).map_err(|(needed, available)| Error::InsufficientSpace { path: out.to_path_buf(), needed, available })
 }
@@ -527,6 +669,7 @@ pub fn index_existing_zip(
     if total == 0 {
         return Err(Error::Empty(src.to_path_buf()));
     }
+    let opts = &opts.for_foreign_zip();
     preflight(&crate::scan_zip(src)?, out, opts, embedder.is_some(), opts.preserve_entries)?;
     let raw = opts.preserve_entries;
     let mut w = Writer::new(Some(out), opts, registry, embedder)?;
@@ -586,12 +729,14 @@ pub fn index_in_place(
     if info.file_count == 0 {
         return Err(Error::Empty(zip.to_path_buf()));
     }
+    let opts = &opts.for_foreign_zip();
     if opts.check_free_space {
         let inputs = crate::EstimateInputs {
             mode: crate::WriteMode::InPlace,
             embeddings: embedder.is_some(),
             embed_per_sec: opts.embed_per_sec,
             raw_copy: true,
+            max_file_bytes: opts.max_index_file_size,
             ..Default::default()
         };
         let est = crate::estimate(&crate::scan_zip(zip)?, &inputs);
@@ -638,7 +783,7 @@ pub fn index_in_place(
     let outcome = outcome.and_then(|()| {
         on_progress(Progress { stage: Stage::Verifying, done: total, total, current: None });
         match knowzip_verifier::verify(zip, Depth::Full, &limits)? {
-            Status::Valid(_) => Ok(()),
+            Status::Valid(_) => readable_by_the_app(zip),
             other => Err(Error::SelfCheck(format!("{other:?}"))),
         }
     });

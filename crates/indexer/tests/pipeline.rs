@@ -197,7 +197,7 @@ fn oversized_files_stream_through_unindexed_and_cancel_cleans_up() {
     let opts = BuildOptions { max_index_file_size: 1000, ..Default::default() };
     let s = build_knowzip(&src, &out, &opts, &Registry::default(), None, &AtomicBool::new(false), &mut |_| {}).unwrap();
     assert_eq!(s.unsupported.len(), 1);
-    assert!(s.unsupported[0].reason.contains("index limit"));
+    assert!(s.unsupported[0].reason.contains("limit for making a file searchable") && s.unsupported[0].reason.contains("10.0 KB"), "{}", s.unsupported[0].reason);
     let l = Limits::default();
     // hash recorded for the streamed file matches its real content
     assert!(matches!(verify(&out, Depth::Full, &l).unwrap(), Status::Valid(_)));
@@ -368,4 +368,87 @@ fn zips_with_symlink_entries_can_be_updated_in_place_and_still_verify() {
         Err(_) => assert_eq!(fs::read(&z).unwrap(), before, "a failed update must leave the original bytes"),
     }
     assert!(!knowzip_archive::journal_path(&z).exists());
+}
+
+#[test]
+fn raising_the_limit_makes_the_big_file_searchable_and_a_memory_shortage_skips_it_with_a_reason() {
+    let d = tempdir().unwrap();
+    let src = d.path().join("src");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("big.txt"), "walrus ".repeat(2000)).unwrap();
+    let go = |name: &str, opts: &BuildOptions| {
+        let out = d.path().join(name);
+        build_knowzip(&src, &out, opts, &Registry::default(), None, &AtomicBool::new(false), &mut |_| {}).unwrap()
+    };
+    let small = BuildOptions::with_file_limit(1000, None);
+    assert_eq!(go("a.zip", &small).indexed_files, 0);
+    let raised = BuildOptions::with_file_limit(1_000_000, None);
+    let s = go("b.zip", &raised);
+    assert_eq!((s.indexed_files, s.unsupported.len()), (1, 0));
+    // the caps that go with a limit never fall below the defaults
+    assert!(raised.max_extracted_text >= 128 << 20 && raised.max_chunks_per_file >= 500_000);
+
+    // a big file is only read when it is expected to fit in the free memory (the "big" threshold is lowered so the test is quick)
+    fs::write(src.join("big.txt"), (0..400_000u32).map(|i| format!("w{i} ")).collect::<String>()).unwrap();
+    let tight = BuildOptions { memory_check_over: 1 << 20, ..BuildOptions::with_file_limit(1 << 30, Some(1 << 20)) };
+    let s = go("c.zip", &tight);
+    assert_eq!(s.indexed_files, 0);
+    assert!(s.unsupported[0].reason.contains("needs about") && s.unsupported[0].reason.contains("free right now"), "{}", s.unsupported[0].reason);
+    let roomy = BuildOptions { memory_check_over: 1 << 20, ..BuildOptions::with_file_limit(1 << 30, Some(8 << 30)) };
+    assert_eq!(go("d.zip", &roomy).indexed_files, 1);
+}
+
+#[test]
+fn estimate_names_files_over_the_limit_and_the_memory_they_need() {
+    let files = vec![
+        SourceFile { name: "small.txt".into(), size: 1000, compressed: None },
+        SourceFile { name: "huge.json".into(), size: 300_000_000, compressed: None },
+    ];
+    let e = estimate(&files, &EstimateInputs { max_file_bytes: 256_000_000, ..Default::default() });
+    assert_eq!((e.too_large.len(), e.too_large[0].name.as_str()), (1, "huge.json"));
+    assert!(e.too_large[0].memory_needed > 2_000_000_000);
+    assert_eq!(e.limit_bytes, 256_000_000);
+    let e = estimate(&files, &EstimateInputs { max_file_bytes: 400_000_000, ..Default::default() });
+    assert!(e.too_large.is_empty() && e.peak_memory_bytes > 2_000_000_000);
+}
+
+#[test]
+fn a_raised_limit_never_lets_a_build_outgrow_what_the_reader_accepts() {
+    // H1: with embeddings, the passage cap follows the vector file the reader accepts (1 GiB).
+    let o = BuildOptions::with_file_limit(4 << 30, None);
+    assert!(o.max_chunks_total > 5_000_000, "the keyword-only cap grows with the limit");
+    let cap = o.chunk_cap(Some(384));
+    assert_eq!(cap, max_vectors(384));
+    assert!(cap < 700_000 && (cap as u64) * (8 + 384 * 4) + 16 <= knowzip_knowledge::MAX_VECTOR_BYTES);
+    assert!(BuildOptions { paragraph_vectors: true, ..o.clone() }.chunk_cap(Some(384)) <= cap / 4);
+    assert_eq!(o.chunk_cap(None), o.max_chunks_total);
+    // ...and the estimate says so before anything is built.
+    let files = vec![SourceFile { name: "huge.json".into(), size: 4_000_000_000, compressed: None }];
+    let e = estimate(&files, &EstimateInputs { max_file_bytes: 4 << 30, ..Default::default() });
+    assert!(e.warnings.iter().any(|w| w.contains("Search by meaning can cover at most")), "{:?}", e.warnings);
+    assert!(e.warnings.iter().any(|w| w.contains("larger than KnowZIP can open")), "{:?}", e.warnings);
+    let small = vec![SourceFile { name: "a.txt".into(), size: 1000, compressed: None }];
+    assert!(estimate(&small, &EstimateInputs::default()).warnings.is_empty());
+}
+
+#[test]
+fn the_default_options_agree_with_themselves_and_a_foreign_zip_is_held_to_256_mb_unless_chosen() {
+    // M7
+    let d = BuildOptions::default();
+    assert!(d.max_extracted_text as u64 >= d.max_index_file_size);
+    // H2: a limit that grew with the computer's memory is not applied to someone else's ZIP
+    let big = BuildOptions::with_file_limit(2 << 30, None);
+    assert_eq!(big.for_foreign_zip().max_index_file_size, 256_000_000);
+    let chosen = BuildOptions { limit_explicit: true, ..big.clone() };
+    assert_eq!(chosen.for_foreign_zip().max_index_file_size, 2 << 30);
+    assert_eq!(BuildOptions::with_file_limit(100 << 20, None).for_foreign_zip().max_index_file_size, 100 << 20);
+}
+
+#[test]
+fn the_space_estimate_uses_the_chosen_limit() {
+    // H5: a 300 MB file counts as searchable (and needs index space) only when the limit allows it
+    let files = vec![SourceFile { name: "data.json".into(), size: 300_000_000, compressed: None }];
+    let default_limit = estimate(&files, &EstimateInputs { max_file_bytes: 256 << 20, ..Default::default() });
+    let raised = estimate(&files, &EstimateInputs { max_file_bytes: 1 << 30, ..Default::default() });
+    assert!(raised.required_bytes > default_limit.required_bytes * 2, "{} vs {}", raised.required_bytes, default_limit.required_bytes);
 }
