@@ -574,6 +574,8 @@ function drawTurn(thread, t) {
   }
 }
 
+const NO_ANSWER_MARKER = 'INSUFFICIENT_EVIDENCE';
+
 async function submit(ta) {
   const q = ta.value.trim();
   if (!q || S.asking) return;
@@ -585,7 +587,16 @@ async function submit(ta) {
   const thread = $('#thread'); drawTurn(thread, turn);
   const card = thread.lastElementChild;
   card.scrollIntoView({ block: 'end', behavior: 'auto' });
-  unToken = await listen('ask-token', (e) => { if (streamEl) { streamEl.textContent += e.payload; } });
+  let draftStarted = false;
+  unToken = await listen('ask-token', (e) => {
+    if (!streamEl) return;
+    streamEl.textContent += e.payload;
+    if (!draftStarted) { draftStarted = true; if (statusEl) statusEl.textContent = 'Draft, still being checked against your files…'; }
+    // The model's "no answer" marker (see INSUFFICIENT in crates/answer/src/prompt.rs) is not an answer:
+    // hold the text back while it could still be turning into the marker, and hide it once it has.
+    const t = streamEl.textContent.trim().toUpperCase();
+    streamEl.hidden = t.length > 0 && (t.includes(NO_ANSWER_MARKER) || NO_ANSWER_MARKER.startsWith(t));
+  });
   unStatus = await listen('ask-status', (e) => { if (statusEl) statusEl.textContent = e.payload; });
   try {
     turn.answer = await call('ask', { question: q, previous });
@@ -602,6 +613,7 @@ function fillAnswer(card, a) {
   card.append(head);
 
   if (a.abstained || (!a.text && a.used_model)) card.append(h('p', { class: 'text' }, 'The files do not contain enough information to answer this.'));
+  else if (a.text && ev.level === 'insufficient') card.append(h('p', { class: 'small muted' }, 'Not verified: none of this is backed by your files, so do not rely on it.'), h('div', { class: 'text muted' }, a.text));
   else if (a.text) card.append(h('div', { class: 'text' }, a.text));
   else if (!a.sources.length) card.append(h('p', { class: 'text' }, 'Nothing in this ZIP matches that question.'));
   else card.append(h('p', { class: 'small muted' }, 'These passages match your question:'));
@@ -740,11 +752,13 @@ async function importGguf() {
 }
 
 // ----------------------------------------------------------------- settings
+const fmtMb = (mb) => (mb >= 1000 ? `${+(mb / 1000).toFixed(1)} GB` : `${mb} MB`);
 async function renderSettings() {
   const root = clear($('#screen-settings'));
   root.append(h('h1', { id: 'h-settings' }, 'Settings'));
   const s = S.settings = await call('get_settings');
   let m; try { m = S.models || await call('models'); } catch { m = null; }
+  let fl = null; try { fl = await call('file_limit_info'); } catch { fl = null; }
   const num = (key, min, max, step = 1) => h('input', { type: 'number', id: 's-' + key, value: s[key], min, max, step });
   const sel = (key, opts) => h('select', { id: 's-' + key }, opts.map(([v, l]) => h('option', { value: v, selected: s[key] === v }, l)));
   const field = (label, control, hint) => h('div', { class: 'field' }, h('label', { for: control.id }, label), control, hint ? h('div', { class: 'hint' }, hint) : null);
@@ -761,6 +775,12 @@ async function renderSettings() {
     h('h2', {}, 'Performance'),
     field('Processor use', sel('performance', [['efficient', 'Efficient (quiet: one core while indexing)'], ['balanced', 'Balanced (two cores while indexing)'], ['maximum', 'Maximum (all cores)']]), 'Applies to building indexes and to answers. Spinning idle threads are always off, because they only wasted battery.'),
     h('div', { class: 'field row' }, h('input', { type: 'checkbox', id: 's-battery_aware', checked: s.battery_aware }), h('label', { for: 's-battery_aware', style: null }, 'Use one processor core for indexing while on battery power or in low power mode')),
+    fl ? field('Largest file to make searchable',
+      h('select', { id: 's-max_file_mb' }, [h('option', { value: '', selected: s.max_file_mb == null }, `Automatic (${fmtMb(fl.automatic_mb)} on this computer)`),
+        ...fl.choices_mb.map((c) => h('option', { value: String(c), selected: s.max_file_mb === c }, fmtMb(c))),
+        // A saved value that is not in the list (set on another computer, or the list changed) stays selected, so saving something else does not reset it.
+        ...(s.max_file_mb != null && !fl.choices_mb.includes(s.max_file_mb) ? [h('option', { value: String(s.max_file_mb), selected: true }, `${fmtMb(s.max_file_mb)}${s.max_file_mb > fl.safe_max_mb ? ' (more than this computer can handle; ' + fmtMb(fl.safe_max_mb) + ' is used)' : ''}`)] : [])]),
+      `Bigger files are still stored in the ZIP, they just cannot be searched. A big file needs several times its size in memory (a JSON file about 7 times). This computer has ${fl.total_ram_text}, so the most it can safely handle is about ${fmtMb(fl.safe_max_mb)}.`) : null,
     field('Free models from memory after (minutes without use)', num('unload_after_minutes', 0, 720), '0 keeps the models loaded until you quit. They reload automatically the next time they are needed.'),
     h('div', { class: 'field', id: 'accel' }),
     h('div', { class: 'field', id: 'resources' }),
@@ -774,7 +794,7 @@ async function renderSettings() {
     const v = (id) => $('#s-' + id);
     const next = { ...s, backend: v('backend').value, ollama_model: v('ollama_model').value, ollama_endpoint: v('ollama_endpoint').value, performance: v('performance').value, gpu: v('gpu').value,
       max_sources: +v('max_sources').value, context_tokens: +v('context_tokens').value, max_answer_tokens: +v('max_answer_tokens').value, embed_by_default: v('embed_by_default').checked,
-      embed_accel: v('embed_accel') ? v('embed_accel').value : s.embed_accel, battery_aware: v('battery_aware').checked, unload_after_minutes: +v('unload_after_minutes').value };
+      embed_accel: v('embed_accel') ? v('embed_accel').value : s.embed_accel, max_file_mb: v('max_file_mb') ? (v('max_file_mb').value ? +v('max_file_mb').value : null) : s.max_file_mb, battery_aware: v('battery_aware').checked, unload_after_minutes: +v('unload_after_minutes').value };
     try { S.settings = await call('set_settings', { settings: next }); S.models = null; toast('Saved.'); renderSettings(); } catch {}
   }
   root.append(form);

@@ -73,7 +73,7 @@ impl RateTracker {
 pub type CoreResult<T> = Result<T, String>;
 
 fn err<E: std::fmt::Display>(e: E) -> String {
-    e.to_string()
+    knowzip_archive::plain_error(&e.to_string())
 }
 
 /// An open archive: its validated knowledge layer, ready to query.
@@ -142,10 +142,6 @@ fn hit_dto(h: &Hit) -> HitDto {
     }
 }
 
-fn cap(s: &str, n: usize) -> String {
-    s.chars().take(n).collect()
-}
-
 impl Core {
     pub fn new(config_dir: PathBuf) -> Self {
         let settings = Settings::load(&config_dir);
@@ -168,6 +164,13 @@ impl Core {
 
     pub fn update_settings(&self, new: Settings) -> CoreResult<Settings> {
         let new = new.sanitized();
+        // A value that was already saved is left alone (it may have come from another computer and is
+        // clamped when used), so saving an unrelated setting never fails because of it.
+        if let Some(mb) = new.max_file_mb.filter(|mb| Some(*mb) != self.settings().max_file_mb) {
+            // Refuse a limit this computer cannot fit, with the numbers, instead of saving it and failing later.
+            let (total, _) = hwd::memory();
+            knowzip_indexer::check_requested_limit(mb.saturating_mul(1_000_000), total)?;
+        }
         let old_dir = self.model_root();
         let old_perf = self.settings().performance;
         let old_accel = self.settings().embed_accel;
@@ -643,7 +646,7 @@ impl Core {
                 ambiguous: ans.evidence.ambiguous,
             },
             citations,
-            sources: ans.sources.iter().map(|s| SourceDto { n: s.n, path: s.path.clone(), location: s.location.to_string(), text: cap(&s.text, 700) }).collect(),
+            sources: ans.sources.iter().map(|s| SourceDto { n: s.n, path: s.path.clone(), location: s.location.to_string(), text: knowzip_retrieval::excerpt(&s.text, q, 700) }).collect(),
             retrieve_ms: ans.timings.retrieve_ms,
             first_token_ms: ans.timings.first_token_ms,
             generate_ms: ans.timings.generate_ms,
@@ -662,8 +665,28 @@ impl Core {
         self.ensure_embedder(mode, &id).map(Some)
     }
 
-    fn build_options(&self) -> BuildOptions {
-        BuildOptions { embed_per_sec: self.settings().embed_per_sec.unwrap_or(knowzip_indexer::DEFAULT_EMBED_PER_SEC), ..Default::default() }
+    fn build_options(&self) -> CoreResult<BuildOptions> {
+        let st = self.settings();
+        // A limit saved on a bigger computer (or edited by hand) must not block every build here:
+        // use the most this computer can handle. A value typed into Settings is validated when it is saved.
+        let (total, _) = hwd::memory();
+        let safe = knowzip_indexer::largest_safe_file_limit(total);
+        let requested = st.max_file_mb.map(|m| m.saturating_mul(1_000_000).min(safe));
+        let mut o = BuildOptions::for_machine(requested).map_err(err)?;
+        o.embed_per_sec = st.embed_per_sec.unwrap_or(knowzip_indexer::DEFAULT_EMBED_PER_SEC);
+        Ok(o)
+    }
+
+    /// The choices for "largest file to make searchable" on this computer.
+    pub fn file_limit_info(&self) -> FileLimitDto {
+        let (total, _) = hwd::memory();
+        let mb = |b: u64| b / 1_000_000;
+        let safe = knowzip_indexer::largest_safe_file_limit(total);
+        let mut choices: Vec<u64> = [100u64, 256, 512, 1000, 2000, 4000].into_iter().filter(|c| c * 1_000_000 <= safe).collect();
+        if mb(safe) >= 100 && !choices.contains(&mb(safe)) && mb(safe) < 4000 {
+            choices.push(mb(safe));
+        }
+        FileLimitDto { automatic_mb: mb(knowzip_indexer::default_file_limit(total)), safe_max_mb: mb(safe), total_ram_text: knowzip_indexer::human_bytes(total), choices_mb: choices }
     }
 
     /// Remember how fast embedding really ran, so the next estimate is better.
@@ -727,7 +750,8 @@ impl Core {
             rate *= 0.8; // one core instead of the chosen mode
         }
         let mode = if in_place { ix::WriteMode::InPlace } else { ix::WriteMode::NewFile };
-        let est = ix::estimate(&files, &ix::EstimateInputs { mode, embeddings: embed, embed_per_sec: rate, raw_copy: is_zip, ..Default::default() });
+        let limit = self.build_options()?.max_index_file_size;
+        let est = ix::estimate(&files, &ix::EstimateInputs { mode, embeddings: embed, embed_per_sec: rate, raw_copy: is_zip, max_file_bytes: limit, total_ram: hwd::memory().0, ..Default::default() });
         let target = out.map(Path::to_path_buf).unwrap_or_else(|| sources[0].clone());
         let free = ix::free_space(&target);
         let mut notes = Vec::new();
@@ -735,6 +759,20 @@ impl Core {
         if let (Some(f), true) = (free, free.is_some_and(|f| f < est.required_bytes)) {
             notes.push(format!("Not enough free space: about {} is needed and {} is available where the result will be saved.", ix::human_bytes(est.required_bytes), ix::human_bytes(f)));
         }
+        if let Some(mb) = s.max_file_mb {
+            let (total, _) = hwd::memory();
+            let safe = knowzip_indexer::largest_safe_file_limit(total);
+            if mb.saturating_mul(1_000_000) > safe {
+                notes.push(format!("Your saved limit of {} is more than this computer can handle, so {} is used. You can change it in Settings.", ix::human_bytes(mb.saturating_mul(1_000_000)), ix::human_bytes(safe)));
+            }
+        }
+        for t in est.too_large.iter().take(5) {
+            notes.push(format!("{} is {}, over the {} limit, so it will be added to the ZIP but cannot be searched. You can raise the limit in Settings (it needs about {} of memory).", t.name, ix::human_bytes(t.size), ix::human_bytes(est.limit_bytes), ix::human_bytes(t.memory_needed)));
+        }
+        if est.too_large.len() > 5 {
+            notes.push(format!("{} more files are over the limit.", est.too_large.len() - 5));
+        }
+        notes.extend(est.warnings.iter().cloned());
         if embed && est.passages.high > 20_000 {
             notes.push("Search by meaning takes much longer than keyword search on a collection this large. You can turn it off and still search by keyword.".into());
         }
@@ -764,7 +802,7 @@ impl Core {
         let _job = self.job();
         let emb = self.build_embedder(embed)?;
         let e = emb.as_ref().map(|e| e.as_ref() as &dyn Embedder);
-        let opts = self.build_options();
+        let opts = self.build_options()?;
         self.run_build(on_progress, |p| index_existing_zip(src, out, &opts, &Registry::default(), e, cancel, p))?;
         self.open_archive(out)
     }
@@ -775,7 +813,7 @@ impl Core {
         self.close_archive();
         let emb = self.build_embedder(embed)?;
         let e = emb.as_ref().map(|e| e.as_ref() as &dyn Embedder);
-        let opts = self.build_options();
+        let opts = self.build_options()?;
         self.run_build(on_progress, |p| knowzip_indexer::index_in_place(src, &opts, &Registry::default(), e, cancel, p))?;
         self.open_archive(src)
     }
@@ -856,7 +894,7 @@ impl Core {
         let _job = self.job();
         let emb = self.build_embedder(embed)?;
         let e = emb.as_ref().map(|e| e.as_ref() as &dyn Embedder);
-        let opts = self.build_options();
+        let opts = self.build_options()?;
         self.run_build(on_progress, |p| build_from_selection(sources, out, &opts, &Registry::default(), e, cancel, p))?;
         self.open_archive(out)
     }

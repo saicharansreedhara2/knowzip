@@ -58,6 +58,8 @@ pub struct Settings {
     pub battery_aware: bool,
     /// Embedding speed measured on this computer (passages per second), used for time estimates.
     pub embed_per_sec: Option<f64>,
+    /// Largest single file (in MB) to make searchable. `None`: chosen from this computer's memory.
+    pub max_file_mb: Option<u64>,
     pub recent: Vec<String>,
 }
 
@@ -79,6 +81,7 @@ impl Default for Settings {
             unload_after_minutes: 5,
             battery_aware: true,
             embed_per_sec: None,
+            max_file_mb: None,
             recent: Vec::new(),
         }
     }
@@ -92,6 +95,7 @@ impl Settings {
         self.max_answer_tokens = self.max_answer_tokens.clamp(32, 2000);
         self.recent.truncate(10);
         self.unload_after_minutes = self.unload_after_minutes.min(720);
+        self.max_file_mb = self.max_file_mb.filter(|m| *m >= 1);
         self.embed_per_sec = self.embed_per_sec.filter(|r| r.is_finite()).map(|r| r.clamp(0.2, 500.0));
         if self.ollama_model.trim().is_empty() {
             self.ollama_model = Settings::default().ollama_model;

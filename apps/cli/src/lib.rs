@@ -13,15 +13,6 @@ macro_rules! println {
         }
     }};
 }
-macro_rules! print {
-    ($($t:tt)*) => {{
-        use std::io::Write;
-        if let Err(e) = write!(std::io::stdout().lock(), $($t)*) {
-            output_failed(&e);
-        }
-    }};
-}
-
 fn output_failed(e: &std::io::Error) -> ! {
     if e.kind() == std::io::ErrorKind::BrokenPipe {
         std::process::exit(0);
@@ -172,6 +163,16 @@ enum ModelsCmd {
     ImportBundle { dir: PathBuf },
 }
 
+/// The size limit shared by `build`, `index` and `estimate`.
+#[derive(clap::Args)]
+struct LimitArgs {
+    /// Largest single file to make searchable, e.g. 512MB or 2GB. Bigger files are still
+    /// stored in the ZIP. The default depends on this computer's memory; a value this
+    /// computer cannot safely handle is refused with an explanation.
+    #[arg(long, value_name = "SIZE")]
+    max_file_size: Option<String>,
+}
+
 #[derive(Subcommand)]
 enum Cmd {
     /// Show detected hardware and available accelerators
@@ -196,6 +197,8 @@ enum Cmd {
         /// Also compute embeddings for semantic search (uses the local model)
         #[arg(long)]
         embed: bool,
+        #[command(flatten)]
+        limit: LimitArgs,
     },
     /// Add a knowledge layer to an existing ZIP (writes a new file; the original is untouched)
     Index {
@@ -210,6 +213,8 @@ enum Cmd {
         /// (the original entries stay byte for byte; a journal lets a failed update be undone).
         #[arg(long)]
         in_place: bool,
+        #[command(flatten)]
+        limit: LimitArgs,
     },
     /// Finish or undo an in-place update that was interrupted (power loss, crash)
     Recover { zip: PathBuf },
@@ -226,8 +231,12 @@ enum Cmd {
         /// Where the result would be written (for the free-space check)
         #[arg(long)]
         out: Option<PathBuf>,
+        #[command(flatten)]
+        limit: LimitArgs,
     },
-    /// Ask a question; the answer is generated locally and cited
+    /// Ask a question; the answer is generated locally and cited.
+    /// The checked answer goes to stdout; anything unverified goes to stderr.
+    /// Exit status: 0 answered (or passages shown), 4 no answer or none that could be verified, 1 error.
     Ask {
         zip: PathBuf,
         question: String,
@@ -275,12 +284,19 @@ enum Cmd {
     },
 }
 
+/// Build options for this computer, from `--max-file-size` when given.
+fn build_options(max_file_size: &Option<String>) -> Result<BuildOptions, Box<dyn std::error::Error>> {
+    let requested = max_file_size.as_deref().map(knowzip_indexer::parse_size).transpose()?;
+    Ok(BuildOptions::for_machine(requested)?)
+}
+
 fn run_build(
+    opts: &BuildOptions,
     f: impl FnOnce(&BuildOptions, &Registry, &AtomicBool, &mut dyn FnMut(knowzip_indexer::Progress)) -> Result<BuildStats, knowzip_indexer::Error>,
 ) -> Result<BuildStats, Box<dyn std::error::Error>> {
     let cancel = AtomicBool::new(false);
     let mut last = None;
-    let stats = f(&BuildOptions::default(), &Registry::default(), &cancel, &mut |p| {
+    let stats = f(opts, &Registry::default(), &cancel, &mut |p| {
         match p.stage {
             Stage::Indexing if last != Some(p.done) => {
                 last = Some(p.done);
@@ -304,6 +320,21 @@ fn report(out: &std::path::Path, stats: &BuildStats) {
     }
     for u in &stats.unsupported {
         println!("  not searchable: {} ({})", u.path, u.reason);
+    }
+    if let Some(biggest) = stats.size_limited.iter().map(|(_, s)| *s).max() {
+        let (total, _) = knowzip_hardware_detection::memory();
+        let safe = knowzip_indexer::largest_safe_file_limit(total);
+        // Round the largest skipped file up to a figure that is easy to type.
+        let step = 100_000_000u64;
+        let wanted = biggest.div_ceil(step) * step;
+        if wanted <= safe {
+            println!("  To make {} searchable, raise the limit: --max-file-size {}MB (this computer can safely go up to about {}).", if stats.size_limited.len() == 1 { "it" } else { "them" }, wanted / 1_000_000, knowzip_indexer::human_bytes(safe));
+        } else {
+            println!("  The largest of these ({}) is more than this computer can safely read at once (about {} at most). Split it into smaller files to make it searchable.", knowzip_indexer::human_bytes(biggest), knowzip_indexer::human_bytes(safe));
+        }
+    }
+    for n in &stats.notes {
+        println!("  note: {n}");
     }
     for s in &stats.dropped_symlinks {
         println!("  symlink not carried over: {s}");
@@ -440,7 +471,33 @@ fn models_cmd(dir: Option<PathBuf>, cmd: ModelsCmd) -> Result<(), Box<dyn std::e
     Ok(())
 }
 
+/// How an answer should be presented, from how well it is backed.
+#[derive(Debug, PartialEq, Eq)]
+enum AnswerVerdict {
+    /// No answer was found.
+    None,
+    /// The model wrote something, but none of it is backed by the files.
+    Unverified,
+    /// Some statements are backed, some are not.
+    Partly,
+    /// The statements are backed.
+    Checked,
+    /// No model was used: only matching passages are shown.
+    Passages,
+}
+
+fn answer_verdict(abstained: bool, used_llm: bool, level: Level) -> AnswerVerdict {
+    match (abstained, used_llm, level) {
+        (true, _, _) => AnswerVerdict::None,
+        (false, false, _) => AnswerVerdict::Passages,
+        (false, true, Level::Insufficient) => AnswerVerdict::Unverified,
+        (false, true, Level::Weak) => AnswerVerdict::Partly,
+        (false, true, _) => AnswerVerdict::Checked,
+    }
+}
+
 fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let mut exit = ExitCode::SUCCESS;
     let limits = Limits::default();
     match cli.cmd {
         Cmd::Hardware => {
@@ -455,7 +512,8 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             );
         }
         Cmd::Models { dir, cmd } => models_cmd(dir, cmd)?,
-        Cmd::Build { mut src, out, embed } => {
+        Cmd::Build { mut src, out, embed, limit } => {
+            let bo = build_options(&limit.max_file_size)?;
             let out = match out {
                 Some(o) => o,
                 // older form: `knowzip build FOLDER OUT.zip`
@@ -464,17 +522,29 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             };
             let emb = embed.then(|| load_embedder(&cli.model_dir, cli.embed_accel.into(), None)).transpose()?;
             let e = emb.as_ref().map(|e| e as &dyn Embedder);
-            let stats = run_build(|opts, reg, cancel, prog| knowzip_indexer::build_from_selection(&src, &out, opts, reg, e, cancel, prog))?;
+            let stats = run_build(&bo, |opts, reg, cancel, prog| knowzip_indexer::build_from_selection(&src, &out, opts, reg, e, cancel, prog))?;
             report(&out, &stats);
         }
-        Cmd::Estimate { src, embed, in_place, out } => {
+        Cmd::Estimate { src, embed, in_place, out, limit } => {
             use knowzip_indexer as ix;
             let is_zip = src.len() == 1 && src[0].is_file() && src[0].extension().is_some_and(|e| e.eq_ignore_ascii_case("zip"));
             let files = if is_zip { ix::scan_zip(&src[0])? } else { ix::scan_paths(&src)? };
             let mode = if in_place { ix::WriteMode::InPlace } else { ix::WriteMode::NewFile };
-            let est = ix::estimate(&files, &ix::EstimateInputs { mode, embeddings: embed, raw_copy: is_zip, ..Default::default() });
+            let bo = build_options(&limit.max_file_size)?;
+            let est = ix::estimate(&files, &ix::EstimateInputs { mode, embeddings: embed, raw_copy: is_zip, max_file_bytes: bo.max_index_file_size, total_ram: knowzip_hardware_detection::memory().0, ..Default::default() });
             let r = |x: ix::Range| format!("{} to {}", ix::human_bytes(x.low), ix::human_bytes(x.high));
             println!("{} files, {} in total ({} with searchable text)", est.files, ix::human_bytes(est.source_bytes), est.searchable_files);
+            let (total_ram, _) = knowzip_hardware_detection::memory();
+            println!("Largest searchable file: {} (this computer can safely go up to about {}; change it with --max-file-size)", ix::human_bytes(est.limit_bytes), ix::human_bytes(ix::largest_safe_file_limit(total_ram)));
+            for t in &est.too_large {
+                println!("  too large to search: {} ({}; would need about {} of memory)", t.name, ix::human_bytes(t.size), ix::human_bytes(t.memory_needed));
+            }
+            if est.peak_memory_bytes > 0 {
+                println!("Memory needed:   about {} for the largest searchable file (this computer has {})", ix::human_bytes(est.peak_memory_bytes), ix::human_bytes(total_ram));
+            }
+            for w in &est.warnings {
+                println!("warning: {w}");
+            }
             println!("Passages:        {} to {}", est.passages.low, est.passages.high);
             println!("Index added:     {}", r(est.index_bytes));
             println!("Finished file:   {}", r(est.output_bytes));
@@ -486,16 +556,17 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 None => println!("Free space:      unknown"),
             }
         }
-        Cmd::Index { zip, out, embed, in_place } => {
+        Cmd::Index { zip, out, embed, in_place, limit } => {
+            let bo = build_options(&limit.max_file_size)?;
             let emb = embed.then(|| load_embedder(&cli.model_dir, cli.embed_accel.into(), None)).transpose()?;
             let e = emb.as_ref().map(|e| e as &dyn Embedder);
             if in_place {
                 eprintln!("Updating {} in place (the original entries are not rewritten; a journal allows undoing a failed update).", zip.display());
-                let stats = run_build(|opts, reg, cancel, prog| knowzip_indexer::index_in_place(&zip, opts, reg, e, cancel, prog))?;
+                let stats = run_build(&bo, |opts, reg, cancel, prog| knowzip_indexer::index_in_place(&zip, opts, reg, e, cancel, prog))?;
                 report(&zip, &stats);
             } else {
                 let out = out.expect("clap requires out unless --in-place");
-                let stats = run_build(|opts, reg, cancel, prog| index_existing_zip(&zip, &out, opts, reg, e, cancel, prog))?;
+                let stats = run_build(&bo, |opts, reg, cancel, prog| index_existing_zip(&zip, &out, opts, reg, e, cancel, prog))?;
                 report(&out, &stats);
             }
         }
@@ -542,22 +613,42 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 }
             };
             let opts = AskOptions { force_llm, ..Default::default() };
+            // The model's words are shown as a clearly labelled draft on stderr (only on a
+            // terminal) while it writes; what goes to stdout is the checked answer, so
+            // an unverified claim never looks like a result.
+            use std::io::{IsTerminal, Write};
+            let live = std::io::stderr().is_terminal();
             let mut printed = false;
             let ans = ask(&cat, searcher.as_ref(), generator, &question, &opts, &mut |t| {
-                print!("{t}");
+                if live {
+                    if !printed {
+                        eprint!("[draft, not yet checked against your files] ");
+                    }
+                    eprint!("{t}");
+                    let _ = std::io::stderr().flush();
+                }
                 printed = true;
-                use std::io::Write;
-                let _ = std::io::stdout().flush();
                 true
             })?;
-            if printed {
-                println!();
+            if printed && live {
+                eprintln!();
             }
             println!("\nQuery type: {:?}{}", ans.plan.kind, if ans.used_llm { String::new() } else { " (answered with passages, no model used)".into() });
-            if ans.abstained {
-                println!("No answer: the archive does not contain enough evidence.");
-            } else if ans.used_llm && ans.text != ans.raw.trim() {
-                println!("\nAnswer with verified citations:\n{}", ans.text);
+            let verdict = answer_verdict(ans.abstained, ans.used_llm, ans.evidence.level);
+            match verdict {
+                AnswerVerdict::None => println!("No answer: the archive does not contain enough evidence."),
+                AnswerVerdict::Unverified => {
+                    // Nothing the model wrote could be verified. stdout must never carry it (a script
+                    // that saves stdout would save unchecked claims), so it goes to stderr.
+                    println!("No verified answer: none of what the model wrote is backed by the files.");
+                    eprintln!("The model wrote the following, which is NOT backed by the files:\n{}", ans.text);
+                }
+                AnswerVerdict::Partly => println!("\nAnswer (only part of it could be checked against the files; see the evidence line):\n{}", ans.text),
+                AnswerVerdict::Checked => println!("\nAnswer (citations checked against the files):\n{}", ans.text),
+                AnswerVerdict::Passages => {}
+            }
+            if matches!(verdict, AnswerVerdict::None | AnswerVerdict::Unverified) {
+                exit = ExitCode::from(4);
             }
             println!("Evidence: {} ({})", ans.evidence.level.label(), ans.evidence.reasons.join("; "));
             for c in &ans.evidence.conflicts {
@@ -579,14 +670,13 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             } else if !ans.sources.is_empty() {
                 println!("\nPassages:");
                 for s in ans.sources.iter().take(5) {
-                    let t: String = s.text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(220).collect();
+                    let t = knowzip_retrieval::excerpt(&s.text, &question, 260);
                     println!("  [S{}] {} ({})\n       {t}", s.n, s.path, s.location);
                 }
             }
             if let (Some(first), true) = (ans.timings.first_token_ms, ans.used_llm) {
                 eprintln!("\n[retrieval {:.0} ms, first token {:.0} ms, total generation {:.0} ms, model {}]", ans.timings.retrieve_ms, first, ans.timings.generate_ms, ans.model.as_deref().unwrap_or("?"));
             }
-            let _ = Level::Strong;
         }
         Cmd::Summary { zip, file } => {
             if !matches!(verify(&zip, Depth::Quick, &limits)?, Status::Valid(_)) {
@@ -669,6 +759,10 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 _ => hybrid_search(&cat, searcher.as_ref(), &query, limit)?,
             };
             if hits.is_empty() {
+                if knowzip_retrieval::content_terms(&query).is_empty() {
+                    println!("Nothing to search for: the query has no words in it");
+                    return Ok(ExitCode::SUCCESS);
+                }
                 println!("No matches");
             }
             for (i, h) in hits.iter().enumerate() {
@@ -676,7 +770,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             }
         }
     }
-    Ok(ExitCode::SUCCESS)
+    Ok(exit)
 }
 
 /// Run the command line with the process arguments and return the exit status.
@@ -684,8 +778,23 @@ pub fn main() -> ExitCode {
     match run(Cli::parse()) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("error: {e}");
+            eprintln!("error: {}", knowzip_archive::plain_error(&e.to_string()));
             ExitCode::from(1)
         }
+    }
+}
+
+#[cfg(test)]
+mod verdict_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_backed_answer_is_presented_as_one() {
+        assert_eq!(answer_verdict(true, true, Level::Strong), AnswerVerdict::None);
+        assert_eq!(answer_verdict(false, true, Level::Insufficient), AnswerVerdict::Unverified);
+        assert_eq!(answer_verdict(false, true, Level::Weak), AnswerVerdict::Partly);
+        assert_eq!(answer_verdict(false, true, Level::Moderate), AnswerVerdict::Checked);
+        assert_eq!(answer_verdict(false, true, Level::Strong), AnswerVerdict::Checked);
+        assert_eq!(answer_verdict(false, false, Level::Weak), AnswerVerdict::Passages);
     }
 }

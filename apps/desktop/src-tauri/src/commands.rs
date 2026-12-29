@@ -192,6 +192,12 @@ async fn resources(app: State<'_, App>) -> R<ResourcesDto> {
     blocking(move || Ok(core.resources())).await
 }
 
+#[tauri::command]
+async fn file_limit_info(app: State<'_, App>) -> R<FileLimitDto> {
+    let core = app.core.clone();
+    blocking(move || Ok(core.file_limit_info())).await
+}
+
 fn finder_state() -> FinderActionDto {
     let services = crate::finder_action::services_dir().filter(|_| cfg!(target_os = "macos"));
     FinderActionDto {
@@ -421,7 +427,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             pick_zip, pick_folder, pick_files, pick_folders, pick_gguf, pick_save, open_archive, close_archive, preview, search, build_index,
             create_archive, plan_selection, suggest_target, cancel_work, build_index_in_place, estimate_build, recover_archive, resources, acceleration, extract_archive, reveal_path, unload_models, finder_action_status, finder_action_set, cli_tool_status, cli_tool_set, take_pending_open, ask, cancel_ask, models, download_plan, download, cancel_download,
-            verify_model, use_model, remove_model, import_gguf, get_settings, set_settings, cache_info, clear_cache
+            verify_model, use_model, remove_model, import_gguf, get_settings, set_settings, file_limit_info, cache_info, clear_cache
         ])
         .build(tauri::generate_context!())
         .expect("error while building KnowZIP");

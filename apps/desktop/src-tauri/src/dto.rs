@@ -238,6 +238,18 @@ pub struct ResourcesDto {
     pub low_power_mode: bool,
 }
 
+/// What the "largest file to make searchable" setting may be on this computer.
+#[derive(Debug, Clone, Serialize)]
+pub struct FileLimitDto {
+    /// The limit used when the setting is on Automatic, in MB.
+    pub automatic_mb: u64,
+    /// The most this computer can safely be given, in MB.
+    pub safe_max_mb: u64,
+    pub total_ram_text: String,
+    /// Values offered in the list, in MB (all within the safe maximum).
+    pub choices_mb: Vec<u64>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct PlannedFileDto {
     pub path: String,

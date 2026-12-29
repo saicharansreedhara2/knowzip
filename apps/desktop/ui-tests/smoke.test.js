@@ -810,3 +810,79 @@ test('with no ZIP open, Ask still offers the recent ones; an unindexed ZIP expla
   assert.match(ui.$('#screen-ask').textContent, /Not indexed/);
   assert.equal(ui.$('#ask-zip').value, '/z/B.zip', 'the picker stays so another ZIP can be chosen');
 });
+
+
+test('settings: the largest-file limit offers only what this computer can handle, and saves it', async () => {
+  let saved = null;
+  const ui = await boot({
+    file_limit_info: { automatic_mb: 256, safe_max_mb: 830, total_ram_text: '8.6 GB', choices_mb: [100, 256, 512, 830] },
+    set_settings: (a) => { saved = a.settings; return a.settings; },
+  });
+  await ui.click(ui.$('#nav [data-screen="settings"]'));
+  await tick(50);
+  const sel = ui.$('#s-max_file_mb');
+  assert.ok(sel, 'the control is shown');
+  assert.deepEqual([...sel.options].map((o) => o.textContent), ['Automatic (256 MB on this computer)', '100 MB', '256 MB', '512 MB', '830 MB']);
+  assert.match(ui.$('#screen-settings').textContent, /8\.6 GB.*830 MB/);
+  sel.value = '512';
+  await ui.click(ui.byText('#screen-settings button', 'Save settings'));
+  assert.equal(saved.max_file_mb, 512);
+  ui.$('#s-max_file_mb').value = '';
+  await ui.click(ui.byText('#screen-settings button', 'Save settings'));
+  assert.equal(saved.max_file_mb, null);
+});
+
+
+test('settings: a saved limit that is not in the list is kept when something else is saved', async () => {
+  let saved = null;
+  const ui = await boot({
+    get_settings: { ...SETTINGS, max_file_mb: 3000 },
+    file_limit_info: { automatic_mb: 256, safe_max_mb: 830, total_ram_text: '8.6 GB', choices_mb: [100, 256] },
+    set_settings: (a) => { saved = a.settings; return a.settings; },
+  });
+  await ui.click(ui.$('#nav [data-screen="settings"]'));
+  await tick(50);
+  const sel = ui.$('#s-max_file_mb');
+  assert.equal(sel.value, '3000');
+  assert.match(sel.selectedOptions[0].textContent, /3 GB \(more than this computer can handle; 830 MB is used\)/);
+  ui.$('#s-unload_after_minutes').value = '9';
+  await ui.click(ui.byText('#screen-settings button', 'Save settings'));
+  assert.equal(saved.max_file_mb, 3000);
+  assert.equal(saved.unload_after_minutes, 9);
+});
+
+
+test('asking: the draft is labelled, and the model\'s no-answer marker is never shown as text', async () => {
+  let release;
+  const ui = await boot({ pick_zip: '/x.zip', open_archive: archive(), ask: () => new Promise((r) => { release = () => r(answer({ abstained: true, text: '', evidence: { ...answer().evidence, level: 'insufficient', label: 'Insufficient evidence' } })); }) });
+  await ui.click(ui.byText('button', 'Open a ZIP'));
+  ui.w.document.querySelector('#nav button[data-screen="ask"]').click(); await tick();
+  ui.$('#question').value = 'Who is nobody?';
+  await ui.click(ui.$('#send'));
+  const tok = (t) => ui.listeners['ask-token']({ payload: t });
+  tok('Sta');
+  assert.match(ui.$('.a .status').textContent, /Draft, still being checked/);
+  assert.equal(ui.$('.streaming').hidden, false, 'ordinary text is shown');
+  // the marker arrives in pieces: it must never flash
+  ui.$('.streaming').textContent = ''; ui.$('.streaming').hidden = false;
+  for (const piece of ['INSUFF', 'ICIENT_', 'EVIDENCE']) { tok(piece); assert.equal(ui.$('.streaming').hidden, true, piece); }
+  // ...and a marker after some other text is hidden too
+  ui.$('.streaming').textContent = 'Hmm. '; tok('insufficient_evidence');
+  assert.equal(ui.$('.streaming').hidden, true);
+  release(); await tick(50);
+  const card = ui.$('.a');
+  assert.match(card.textContent, /Insufficient evidence/);
+  assert.match(card.textContent, /do not contain enough information/);
+  assert.ok(!card.textContent.includes('INSUFFICIENT_EVIDENCE'));
+});
+
+test('asking: text that is not backed by the files is labelled "Not verified"', async () => {
+  const ui = await boot({ pick_zip: '/x.zip', open_archive: archive(), ask: () => answer({ text: 'The dog is called Snowball.', evidence: { ...answer().evidence, level: 'insufficient', label: 'Insufficient evidence' } }) });
+  await ui.click(ui.byText('button', 'Open a ZIP'));
+  ui.w.document.querySelector('#nav button[data-screen="ask"]').click(); await tick();
+  ui.$('#question').value = 'What is the dog called?';
+  await ui.click(ui.$('#send')); await tick(50);
+  const card = ui.$('.a');
+  assert.match(card.textContent, /Not verified: none of this is backed by your files/);
+  assert.match(card.textContent, /Snowball/);
+});
