@@ -281,3 +281,102 @@ fn absurdly_deep_markup_is_refused_but_normal_nesting_is_fine() {
     let sc = format!("<r>{}</r>", "<a/>".repeat(5000));
     assert!(matches!(reg.extract("flat.xml", sc.as_bytes()), Outcome::Extracted { .. }));
 }
+
+#[test]
+fn text_in_other_encodings_is_indexed() {
+    let want = "Jerry: No soup for you! Caf\u{e9} \u{201c}quoted\u{201d}";
+    let utf16le: Vec<u8> = std::iter::once(0xFEFFu16).chain(want.encode_utf16()).flat_map(|u| u.to_le_bytes()).collect();
+    let utf16be: Vec<u8> = std::iter::once(0xFEFFu16).chain(want.encode_utf16()).flat_map(|u| u.to_be_bytes()).collect();
+    let no_bom: Vec<u8> = "Plain western text without any byte order mark.".encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    for (name, bytes) in [("a.txt", utf16le), ("b.txt", utf16be)] {
+        assert_eq!(ok(name, &bytes)[0].text, want, "{name}");
+    }
+    assert!(ok("c.txt", &no_bom)[0].text.starts_with("Plain western"));
+    // Windows-1252 ("ANSI"): e-acute, curly quotes, euro sign.
+    let cp1252 = b"Caf\xe9 \x93quoted\x94 costs 5\x80".to_vec();
+    assert_eq!(ok("d.txt", &cp1252)[0].text, "Caf\u{e9} \u{201c}quoted\u{201d} costs 5\u{20ac}");
+    // Binary content is still refused.
+    let mut bin: Vec<u8> = (0..4000u32).map(|i| (i * 7 % 251) as u8).collect();
+    bin[10] = 0;
+    assert!(matches!(Registry::default().extract("e.txt", &bin), Outcome::Failed { .. }));
+    let ctrl: Vec<u8> = (0..4000u32).map(|i| if i % 3 == 0 { 0x01 } else { 0xC3 }).collect();
+    assert!(matches!(Registry::default().extract("f.txt", &ctrl), Outcome::Failed { .. }));
+}
+
+#[test]
+fn long_csv_rows_get_their_own_exact_location() {
+    let article = "word ".repeat(200);
+    let csv = format!("data,labels\nshort one,a\n{article},sport\nshort two,b\nshort three,c\n");
+    let segs = ok("t.csv", csv.as_bytes());
+    let locs: Vec<String> = segs.iter().map(|s| s.location.to_string()).collect();
+    assert_eq!(locs, ["row 1", "row 2", "rows 3-4"], "{locs:?}");
+    assert!(segs[1].text.starts_with("Row 2: data: word") && segs[1].text.contains("labels: sport"));
+    assert!(segs[2].text.contains("Row 3:") && segs[2].text.contains("Row 4:"));
+}
+
+#[test]
+fn csv_separator_is_detected() {
+    for (sep, name) in [(";", "semi"), ("\t", "tab"), ("|", "pipe"), (",", "comma")] {
+        let text = format!("name{sep}team{sep}score\nAnn{sep}Red{sep}3\n");
+        let segs = ok(&format!("{name}.csv"), text.as_bytes());
+        assert!(segs[0].text.contains("name: Ann | team: Red | score: 3"), "{name}: {}", segs[0].text);
+    }
+    // A comma inside a quoted header does not make a semicolon file a comma file.
+    let segs = ok("q.csv", "a;b;c\n1;\"x,y,z\";3\n".as_bytes());
+    assert!(segs[0].text.contains("a: 1 | b: x,y,z | c: 3"), "{}", segs[0].text);
+}
+
+#[test]
+fn long_json_array_items_get_their_own_location_and_title() {
+    let body = "word ".repeat(200);
+    let json = format!(r#"[{{"title":"A","n":1}},{{"title":"B","n":2}},{{"title":"A speech","contents":"{body}"}},{{"title":"C","n":3}}]"#);
+    let segs = ok("t.json", json.as_bytes());
+    let got: Vec<(String, Option<String>)> = segs.iter().map(|s| (s.location.to_string(), s.heading.clone())).collect();
+    assert_eq!(got, [("rows 1-2".into(), None), ("row 3".into(), Some("A speech".into())), ("row 4".into(), None)], "{got:?}");
+    assert!(segs[1].text.contains("[2].contents: word"));
+}
+
+#[test]
+fn other_encodings_decode_correctly_or_are_refused_never_mojibake() {
+    // Real prose in each encoding, long enough for detection to be meaningful.
+    let samples: [(&str, &str, &str); 3] = [
+        ("shift_jis", "日本語のテキストです。これは検索できるはずの長い文章で、東京と大阪について書かれています。", "東京"),
+        ("gbk", "这是一段用于测试的中文文本,内容关于北京和上海的城市介绍,应该可以被正确搜索到。", "北京"),
+        ("iso-8859-2", "Zażółć gęślą jaźń. Wszystko, co chcemy zapamiętać, napisano w tym krótkim tekście o Krakowie.", "Krakowie"),
+    ];
+    for (label, text, needle) in samples {
+        let enc = encoding_rs::Encoding::for_label(label.as_bytes()).unwrap();
+        let (bytes, _, _) = enc.encode(text);
+        match Registry::default().extract("t.txt", &bytes) {
+            Outcome::Extracted { segments, .. } => {
+                let got = &segments[0].text;
+                // CJK detection is reliable; a Latin-script guess may pick a sibling, but must never produce control characters.
+                if label != "iso-8859-2" {
+                    assert!(got.contains(needle), "{label}: {got}");
+                }
+                assert!(!got.chars().any(|c| ('\u{80}'..='\u{9f}').contains(&c)), "{label}: {got}");
+                assert!(Registry::default().encoding_note("t.txt", &bytes).is_some(), "{label} must be noted as not UTF-8");
+            }
+            Outcome::Failed { .. } => {}
+            o => panic!("{label}: {o:?}"),
+        }
+    }
+    // A charset declared in the file wins over guessing.
+    let enc = encoding_rs::SHIFT_JIS;
+    let (body, _, _) = enc.encode("日本語の文章です。東京は大きな街です。");
+    let mut html = b"<html><head><meta charset=\"shift_jis\"></head><body>".to_vec();
+    html.extend_from_slice(&body);
+    html.extend_from_slice(b"</body></html>");
+    let segs = ok("p.html", &html);
+    assert!(segs.iter().any(|s| s.text.contains("東京")), "{segs:?}");
+    assert_eq!(Registry::default().encoding_note("p.html", &html).unwrap(), "Shift_JIS (declared)");
+    // Binary data with a NUL in every other byte is not UTF-16 text.
+    let bin: Vec<u8> = (0..4000u32).flat_map(|i| [(0x80 + (i % 32)) as u8, 0u8]).collect();
+    assert!(matches!(Registry::default().extract("b.txt", &bin), Outcome::Failed { .. }));
+}
+
+#[test]
+fn excel_separator_line_is_not_data() {
+    let segs = ok("x.csv", "sep=;\nname;team\nAnn;Red\n".as_bytes());
+    assert!(segs[0].text.contains("name: Ann | team: Red") && !segs[0].text.contains("sep="), "{}", segs[0].text);
+}
