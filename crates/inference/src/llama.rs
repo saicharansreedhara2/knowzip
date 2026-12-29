@@ -23,9 +23,14 @@ fn backend() -> Result<&'static LlamaBackend, GenerateError> {
     static BACKEND: OnceLock<Result<LlamaBackend, String>> = OnceLock::new();
     BACKEND
         .get_or_init(|| {
-            let mut b = LlamaBackend::init().map_err(|e| e.to_string())?;
-            b.void_logs(); // keep llama.cpp's own logging off the user's terminal
-            Ok(b)
+            // Keep llama.cpp's and ggml's own logging (Metal shader compilation, model
+            // metadata dumps) off the user's terminal. `void_logs` only silences llama.cpp,
+            // not ggml, so use the call that sets both, before anything initialises.
+            // Set KNOWZIP_LLAMA_LOG=1 to keep llama.cpp's own messages (on stderr) when something goes wrong.
+            if std::env::var_os("KNOWZIP_LLAMA_LOG").is_none() {
+                llama_cpp_2::send_logs_to_tracing(llama_cpp_2::LogOptions::default().with_logs_enabled(false));
+            }
+            LlamaBackend::init().map_err(|e| e.to_string())
         })
         .as_ref()
         .map_err(|e| GenerateError(format!("cannot start llama.cpp: {e}")))
