@@ -25,7 +25,7 @@ Most "chat with your documents" tools want you to upload everything to a cloud s
 ## What you can do with it
 
 - **Open any ZIP** and browse, preview and search its files.
-- **Search two ways at once:** by the exact words (keyword search) and by meaning (it finds a paragraph about "annual leave" when you ask about "vacation days", and works across languages).
+- **Search two ways at once:** by the exact words (keyword search) and by meaning (it finds a paragraph about "annual leave" when you ask about "vacation days"). Searching across languages (a German question over English text) is still weak, see Limits below.
 - **Ask questions in plain language** and get a written answer with numbered sources. Click a source to see the exact passage.
 - **See how trustworthy each answer is:** *Strong*, *Moderate*, *Weak* or *Insufficient* evidence, with the reasons (were all citations verified? is there conflicting information in the files? does the answer even relate to the question?).
 - **Create a new KnowZIP** from any mix of files and folders. You see the exact layout, the expected size, time and disk space before anything is written.
