@@ -54,6 +54,8 @@ fn rollback_restores_the_exact_original() {
     let before = fs::read(&z).unwrap();
     let mut u = InPlaceUpdate::begin(&z).unwrap();
     u.append_layer(LAYER).unwrap();
+    // Windows file locks block every other reader, so only look at the half-written file elsewhere.
+    #[cfg(not(windows))]
     assert_ne!(fs::read(&z).unwrap(), before);
     u.rollback().unwrap();
     assert_eq!(fs::read(&z).unwrap(), before);
