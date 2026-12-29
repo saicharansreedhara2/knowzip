@@ -34,7 +34,7 @@ jobs:
       # Tests that need a downloaded model (e5, llama) skip themselves when it is absent.
       # The long-running security suite has its own job, so it is excluded here.
       - name: Test
-        run: cargo test --workspace --exclude knowzip-security-tests
+        run: cargo test --workspace --no-fail-fast --exclude knowzip-security-tests
       - name: Clippy (warnings are errors)
         if: runner.os == 'Linux'
         run: cargo clippy --workspace --all-targets -- -D warnings

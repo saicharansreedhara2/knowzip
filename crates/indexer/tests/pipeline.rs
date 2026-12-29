@@ -276,6 +276,8 @@ fn existing_zip_entries_are_copied_as_stored_with_dates_and_permissions() {
     for name in ["docs/a.txt", "raw.bin"] {
         assert_eq!(raw_entry(&src, name), raw_entry(&kept, name), "{name}: stored bytes, date and permissions must be identical");
     }
+    // The zip writer on Windows picks its own mode, so the exact value is only checked elsewhere.
+    #[cfg(not(windows))]
     assert_eq!(raw_entry(&kept, "raw.bin").2, Some(0o100640));
     let names: Vec<String> = ZipArchive::new(fs::File::open(&kept).unwrap()).unwrap().file_names().map(|n| n.unwrap().into_owned()).collect();
     assert!(!names.iter().any(|n| n.starts_with("empty")), "directory entries are not carried over: {names:?}");
